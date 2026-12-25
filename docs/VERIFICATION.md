@@ -5,6 +5,24 @@
 This is a record of verification, not a production-readiness claim.
 Published [v0.7.1](https://github.com/hoon-ch/omp-deep-research/releases/tag/v0.7.1) at commit `5836d13`. GitHub Actions passed for [the release tag](https://github.com/hoon-ch/omp-deep-research/actions/runs/39675781698) and [main](https://github.com/hoon-ch/omp-deep-research/actions/runs/39675776826). Release checkout `npm run verify` passed (143 tests); `npm pack --dry-run` completed as `omp-deep-research-0.7.1.tgz` (24 files).
 
+## Unreleased: research without a mission (2026-12-25)
+
+Local commits `33a628e`, `120fd1d` and `7df5fd0` on `main`: not tagged, not published, and installed on no other host.
+
+- `npm run check` and `npm test`: TypeScript check and **158 tests passed** on Linux with Node.js 24.24.0 and 26.13.0. New regressions cover `op:"start"` refused without a command-opened intake, the pass clock starting at the first acquisition (replaying the reported session, the first batch 20 minutes 23 seconds after creation runs, and the limit binds 20 minutes after that batch), missions without a dialog, widget or status text, skill reads that are neither gated, counted nor receipted, the public `duet_delegate` kinds, and the citation check: arming on the skill read, fetches by the main session and its subagents, redirects, shell and eval commands, code spans and local hosts, one continuation per request, and fetch keys restored from the session.
+- OMP 19.8.14 on the development Mac (`nima-studio`), `omp --mode rpc` with the RPC UI bridge, disposable workspaces, long-term memory off. No run reported an extension error and every process exited 0.
+
+| Run | Observed |
+|---|---|
+| Extension loaded alone from a separate worktree (`--no-extensions -e`), before the linked checkout changed | `help`, `status` and `resume` answered without an agent turn. A plain request that did not load the skill left no entry in the session. A request that named the skill read it and two documentation pages and answered in 19 s, with no mission event and two `fetched.v1` entries. An answer that linked a page it had not opened got one `session-stop-continuation` listing that address; the agent opened the page, and the next stop asked nothing. The same address written in backticks got no continuation |
+| Linked checkout, the host's default model, "which e-bike for a 20 km commute" asked in Korean | The agent loaded the skill unprompted, made 10 searches and 34 `read` calls, delegated one public Duet research and answered in 210 s: no mission, no dialog, no status text. The citation check then fired on a **false positive**: a note in parentheses directly after a Markdown link was taken as part of the address. Fixed in `120fd1d` with a regression test |
+| Linked checkout, `/deep-research --mode mixed --max-tools 10 --max-minutes 6 …`, then `status` | No dialog and one "Execution is off" notice. The agent read `mission.md` (not counted), recorded the plan and stated it in chat, made 5 counted acquisitions, saved 4 evidence items and a conclusive verdict in 44 s, with no plan or verdict notification. The run sent 28 empty status updates, removed in `7df5fd0` |
+| After both fixes: the same mission | 39 s, same shape, 2 empty status updates |
+| After both fixes: `/deep-research --max-tools 8 --max-minutes 5 …` without `--mode`, then `status` | The intake status line appeared and cleared at `op:"start"`. The agent read `mission.md` during the intake, chose `web` without asking, and saved a conclusive verdict after 6 counted acquisitions in 38 s |
+| After both fixes: "what size dehumidifier for a 26 m² studio" asked in Korean | The agent loaded the skill unprompted, made 7 searches and 9 `read` calls and fetched two PDFs with `curl`, and answered in 135 s with no mission and no continuation. Both cited PDFs matched fetch keys taken from the shell command; one cited link matched despite a different parameter order |
+
+Not run: any other host (they keep 0.7.1), an interactive TUI session, fetch entries across a branch switch or a compaction, a subagent's fetch backing a citation in a live session, and any comparison of answer quality between plain requests and missions.
+
 ## 0.7.1: apostrophe objectives and web read selectors (2026-10-22)
 
 - `npm run check` and `npm test`: TypeScript check and **143 tests passed**. New regressions cover an apostrophe inside an objective word, a token-start quote that never closes, ranged/`:raw` URL reads backing evidence for the clean URL and for a different range of it, a selector-suffixed string no longer counting as an opened URL, and port URLs.
@@ -117,7 +135,7 @@ OMP facts used by the adapter (tool names, `GITHUB_READONLY_OPS`, bash exit hand
 
 ## What the tests cover
 
-- Mission and intake lifecycle (intake blocks research tools, `start` keeps operator settings, cancel retires it), explicit mode checks, operator `mode_set`, bounded passes, pause/resume/cancel/clear, branch-local replay and schema-version rejection, `reset-ledger` recovery and fail-closed tool blocking on an unreadable ledger.
+- Mission and intake lifecycle (intake blocks research tools, `start` keeps operator settings and is refused without an intake, cancel retires it), explicit mode checks, operator `mode_set`, bounded passes, pause/resume/cancel/clear, branch-local replay and schema-version rejection, `reset-ledger` recovery and fail-closed tool blocking on an unreadable ledger.
 - `--harness`: only a regular, unlinked root `autoresearch.sh` is writable (symlink, hard link, sibling, parent, `~`, internal-URL paths rejected); only an exact, synchronous `bash autoresearch.sh` in the session root runs (chained commands, `cd …&&`, `async`, services, other `cwd` rejected).
 - Spec parsing (mode required, H1 objective, constraints, deliverables/acceptance criteria, metric pair) and flag conflicts; `--metric`, `--max-tokens`, `--max-cost` parsing.
 - Mid-mission consent: strict command arguments, open-phase and data/mixed grant checks, exec-to-harness downgrade, deny blocking active harness writes/runs and eval, unchanged work/pass during replay, branch-local consent, malformed permission events, model-tool and subagent refusal, persistence failure leaving permission disabled.
@@ -127,14 +145,15 @@ OMP facts used by the adapter (tool names, `GITHUB_READONLY_OPS`, bash exit hand
 - Recorded source receipts: `opened` (requested URL and host-reported `url`/`finalUrl`) vs. output `links`; a link inside a page cannot back web evidence. File receipts hold only files whose content was returned, with shown line spans and completeness (`read` via `resolvedPath`/`meta.source` and `displayContent.lineNumbers`/`totalLines`; summaries, truncation and selectors; delimited reads without lines; `grep`/`ast_grep` `details.files` with grouped and single-file display rows). Locator ranges (`N`, `N-M`, `N+K`, `#L…`) must fall inside shown spans; bare files need complete reads. `listing` evidence from `glob`/`find` paths (and their parent directories) without ranges. Deduplication and preservation of contradictory evidence; conclusive verdicts must confront contradicting evidence.
 - Rejection of search snippets as original web evidence, failed reads and fabricated source locators.
 - Actual output parsing for `METRIC`, numeric validation, baseline/keep/discard/crash/checks_failed, invalid-run exclusion.
-- Token/cost budgets from `message_end` usage; run widget content; stderr output and print-mode refusal without a UI.
+- Token/cost budgets from `message_end` usage; run table content; stderr output and print-mode refusal without a UI.
+- Ordinary research: the citation check runs only after the main session read the skill and only for a request that read it or used the web; fetched addresses come from URL arguments, shell and eval code, host-reported redirects and subagents; addresses in code and local hosts are not citations; one continuation per request; nothing is stored in a session that never loaded the skill.
 - Subagents: each `task` item counts against `--max-children` (oversized batches blocked, explore brief reports `childrenLeft`), and items a rejected or partial call did not spawn are released; a scout bound to an active `data` mission is denied web tools, its usage is persisted only by the main session as `children` usage, it is blocked once the mission pauses, and a scout first seen with no active mission is not governed.
 - No load-time side effects, no existing `/autoresearch` replacement, and no dynamic source material interpolated into the system prompt.
 - Explicit-only report creation, traversal/symlink rejection, no report overwrite, valid Markdown/JSON/JSONL output, escaped untrusted text.
 
 ## Not executed or guaranteed
 
-1. **Real OMP integration (partial):** observed live: loading, TUI commands, intake via `ask`, spec intake, harness write/run, segments, iterate brief, attested critic, token metering, pause/mode/resume/cancel, runs/export, RPC headless, print-mode refusal, one `session_stop` continuation. Not observed live: branch switching, compaction, `reset-ledger` on a real corrupted session, `--max-cost` exhaustion, `--allow-exec`.
+1. **Real OMP integration (partial):** observed live: loading, TUI commands, intake via `ask`, spec intake, harness write/run, segments, iterate brief, attested critic, token metering, pause/mode/resume/cancel, runs/export, RPC headless, print-mode refusal, one `session_stop` continuation. Not observed live: branch switching, compaction, `reset-ledger` on a real corrupted session, `--max-cost` exhaustion, `--allow-exec`. The citation check was observed only in RPC sessions, without a subagent's fetch.
 2. **Live evaluation:** small benchmarks only; effect/MAD never reached three runs in a live segment.
 3. **Distribution:** not published to npm; installs come from GitHub tags through `omp plugin install`, which needs `bun` on `PATH`. A marketplace catalog was not created.
 4. **Security and cost isolation:** read-only policy and budgets are not an OS sandbox or a kill switch for running commands; subagent governance and metering rely on OMP running subagents in-process.
@@ -145,6 +164,7 @@ OMP facts used by the adapter (tool names, `GITHUB_READONLY_OPS`, bash exit hand
 Run in a disposable working directory before enabling this extension globally.
 
 - Load the complete package with `omp -e /absolute/path/to/omp-deep-research`. Confirm no extension load errors and `/deep-research help` works.
+- Ask a research question in plain language. Confirm that no mission, dialog or status text appears, and that an answer linking a page the session never fetched gets one citation-check continuation.
 - Start a web mission with a small `--budget` and `--max-tools`. Open a primary source, inspect `deep_research` receipts, and save evidence linked to that exact URL.
 - Try a source locator absent from the referenced receipt; expect rejection. Try a conclusive verdict without evidence; expect rejection.
 - Pause and resume; verify the old evidence remains and a new pass budget appears. Cancel/interrupt; confirm no unsolicited restart.
@@ -152,7 +172,7 @@ Run in a disposable working directory before enabling this extension globally.
 - Observe one `session_stop` continuation and the final bounded stop. Host-level continuation suppression may stop earlier than the plugin budget.
 - With an actually available distinct critic model, configure `modelRoles.review_worker`, start with `--critic @review_worker`, and hand the full `view:"critic"` brief and `outputSchema` to `deep-research-critic`. Confirm the critic record is accepted only with the spawning task receipt, and that unknown model selectors fail without fallback.
 - For data/mixed experiments, first use existing result files without execution. Then try `--harness`: a run of `bash autoresearch.sh`, a new `op:"segment"`, and `view:"iterate"`. Enable `--allow-exec` only explicitly in a disposable workspace; confirm the host's normal approval checks still apply.
-- Start from a `--spec` file; change the mode of an open mission with `/deep-research mode`; check `/deep-research runs` and the run widget.
+- Start from a `--spec` file; change the mode of an open mission with `/deep-research mode`; check `/deep-research runs`.
 - Headless: send `/deep-research --mode web …` as a `prompt` to `omp --mode rpc --no-ui` and wait for `session_settled`.
 - Export twice. Confirm two new report directories and valid Markdown/JSON/JSONL. Inspect sensitive content before sharing.
 - Run the real GitHub workflow after authorized publication; do not treat the included CI definition as a completed CI run.
