@@ -1,57 +1,36 @@
 import { randomUUID } from "node:crypto";
-import { CRITIC_AGENT, CRITIC_INSTRUCTIONS, CRITIC_OUTPUT_SCHEMA, EXPLORE_INSTRUCTIONS, EXPLORE_OUTPUT_SCHEMA, ITERATE_INSTRUCTIONS, ITERATE_OUTPUT_SCHEMA } from "./briefs.ts";
-import { baselineRun, bestRun, currentSegment, effectToNoise, metricContract, segmentReports, segmentRuns } from "./runs.ts";
-import type { Critic, Evidence, LedgerEvent, MetricContract, Mission, MissionConfig, MissionSettings, Mode, Pass, Receipt, ResearchState, Run, Segment, SessionEntry, Verdict } from "./types.ts";
-import { EXECUTION_TOOLS, LOCAL_CONTENT_TOOLS, locatorRefs, snapshotHash } from "./receipts.ts";
+import { EXPLORE_INSTRUCTIONS, EXPLORE_OUTPUT_SCHEMA } from "./briefs.ts";
+import type { Evidence, LedgerEvent, Mission, MissionConfig, MissionSettings, Mode, Pass, Receipt, ResearchState, SessionEntry, Verdict } from "./types.ts";
+import { LOCAL_CONTENT_TOOLS, locatorRefs } from "./receipts.ts";
 import { canonicalUrl, choice, hash, integer, isRecord, object, positiveNumber, ResearchError, strings, text, urlFetchTarget } from "./validation.ts";
 
 export const ENTRY_TYPE = "io.github.hoon-ch.omp-deep-research.event.v1";
-const EVENT_TYPES = ["ledger_reset", "intake_started", "intake_cancelled", "mission_created", "mode_set", "execution_set", "pass_resumed", "pass_paused", "mission_cancelled", "mission_cleared", "tool_counted", "children_released", "receipt_recorded", "continuation_requested", "evidence_added", "segment_started", "run_logged", "run_flagged", "notes_updated", "usage_recorded", "critic_recorded", "verdict_issued"] as const;
+const EVENT_TYPES = ["ledger_reset", "intake_started", "intake_cancelled", "mission_created", "mode_set", "pass_resumed", "pass_paused", "mission_cancelled", "mission_cleared", "tool_counted", "children_released", "receipt_recorded", "continuation_requested", "evidence_added", "notes_updated", "usage_recorded", "verdict_issued"] as const;
+/** Events of features removed in 0.8.0 (execution consent, experiment runs, critics). Sessions keep them; replay skips them. */
+const RETIRED_EVENT_TYPES = ["execution_set", "segment_started", "run_logged", "run_flagged", "critic_recorded"];
 export const DEFAULT_SETTINGS: MissionSettings = {
   constraints: ["Research only; do not implement or modify product code."],
   deliverables: ["A structured verdict with evidence, caveats, and a reproducible report."],
-  maxContinuations: 6, maxToolCalls: 60, maxChildren: 8, maxMinutes: 20, allowExec: false, allowHarness: false,
+  maxContinuations: 6, maxToolCalls: 60, maxChildren: 8, maxMinutes: 20,
 };
 
-export function validateMetric(raw: unknown, name = "metric"): MetricContract {
-  const c = object(raw, name);
-  const metric = text(c.name, `${name}.name`, 64);
-  if (!/^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(metric)) throw new ResearchError(`${name}.name must match the METRIC name syntax`);
-  return { name: metric, direction: choice(c.direction, ["lower", "higher"], `${name}.direction`) };
-}
+/** Reads only the fields it names, so settings recorded by earlier versions (execution consent, metric, critic) still replay. */
 export function validateSettings(raw: unknown): MissionSettings {
   const c = object(raw, "settings");
-  if (typeof c.allowExec !== "boolean") throw new ResearchError("allowExec must be a boolean");
-  if (typeof c.allowHarness !== "boolean") throw new ResearchError("allowHarness must be a boolean");
   return {
     constraints: strings(c.constraints, "constraints"), deliverables: strings(c.deliverables, "deliverables"),
     maxContinuations: integer(c.maxContinuations, "maxContinuations", 0, 8),
     maxToolCalls: integer(c.maxToolCalls, "maxToolCalls", 1, 1000),
     maxChildren: integer(c.maxChildren, "maxChildren", 0, 32),
-    maxMinutes: integer(c.maxMinutes, "maxMinutes", 1, 240), allowExec: c.allowExec, allowHarness: c.allowHarness,
+    maxMinutes: integer(c.maxMinutes, "maxMinutes", 1, 240),
     ...(c.maxTokens !== undefined ? { maxTokens: integer(c.maxTokens, "maxTokens", 1000, 1_000_000_000) } : {}),
     ...(c.maxCost !== undefined ? { maxCost: positiveNumber(c.maxCost, "maxCost", 10_000) } : {}),
-    ...(c.metric !== undefined ? { metric: validateMetric(c.metric) } : {}),
-    ...(c.criticModel ? { criticModel: text(c.criticModel, "criticModel", 200) } : {}),
-    ...(c.primaryModel ? { primaryModel: text(c.primaryModel, "primaryModel", 200) } : {}),
   };
-}
-function assertModeConsent(mode: Mode, settings: MissionSettings): void {
-  if (mode === "web" && (settings.allowExec || settings.allowHarness)) throw new ResearchError("--allow-exec and --harness are only supported in data/mixed mode");
 }
 export function validateConfig(raw: unknown): MissionConfig {
   const c = object(raw, "config");
   const mode = choice(c.mode, ["web", "data", "mixed"], "mode");
-  const settings = validateSettings(c);
-  assertModeConsent(mode, settings);
-  let spec: MissionConfig["spec"];
-  if (c.spec !== undefined) {
-    const s = object(c.spec, "spec");
-    const sha256 = text(s.sha256, "spec.sha256", 64);
-    if (!/^[a-f0-9]{64}$/.test(sha256)) throw new ResearchError("spec.sha256 must be a SHA-256 hex digest");
-    spec = { path: text(s.path, "spec.path", 4000), sha256 };
-  }
-  return { ...settings, objective: text(c.objective, "objective", 6000), mode, ...(spec ? { spec } : {}) };
+  return { ...validateSettings(c), objective: text(c.objective, "objective", 6000), mode };
 }
 /** A pass has no deadline until its first counted acquisition starts the wall-clock. */
 function newPass(at: string): Pass {
@@ -69,9 +48,6 @@ export function active(state: ResearchState): Mission {
   if (m.phase !== "active") throw new ResearchError(`Mission is ${m.phase}; use /deep-research resume or start a new mission.`);
   return m;
 }
-export function evidenceDigest(m: Mission): string {
-  return hash({ evidence: m.evidence, runs: m.runs, segments: m.segments });
-}
 function apply(state: ResearchState, event: LedgerEvent): void {
   const d = object(event.data, "event.data");
   if (event.type === "intake_started") {
@@ -88,19 +64,14 @@ function apply(state: ResearchState, event: LedgerEvent): void {
     const pass = object(d.pass) as unknown as Pass;
     if (!Array.isArray(pass.toolCalls) || (pass.deadlineAt !== undefined && !Number.isFinite(Date.parse(pass.deadlineAt)))) throw new ResearchError("Corrupt research pass");
     if (state.intake?.id === event.missionId) state.intake = undefined;
-    const segment: Segment = { index: 0, at: event.at, reason: "Mission start", ...(config.metric ? { metric: config.metric } : {}) };
-    state.mission = { ...config, id: event.missionId, createdAt: event.at, phase: "active", pass: structuredClone(pass), receipts: [], evidence: [], runs: [], segments: [segment], critics: [], verdicts: [], notes: "" };
+    state.mission = { ...config, id: event.missionId, createdAt: event.at, phase: "active", pass: structuredClone(pass), receipts: [], evidence: [], verdicts: [], notes: "" };
     return;
   }
   const m = current(state);
   if (event.missionId !== m.id) throw new ResearchError("Research ledger mission ordering is invalid");
   switch (event.type) {
     case "mission_cleared": state.mission = undefined; break;
-    case "mode_set": { const mode = choice(d.mode, ["web", "data", "mixed"], "mode"); assertModeConsent(mode, m); m.mode = mode; break; }
-    case "execution_set": {
-      const settings = executionSettings(m, d.permission);
-      m.allowHarness = settings.allowHarness; m.allowExec = settings.allowExec; break;
-    }
+    case "mode_set": m.mode = choice(d.mode, ["web", "data", "mixed"], "mode"); break;
     case "pass_resumed": m.phase = "active"; m.pass = structuredClone(d.pass) as Pass; delete m.pauseReason; break;
     case "pass_paused": m.phase = "paused"; m.pauseReason = text(d.reason, "reason"); break;
     case "mission_cancelled": m.phase = "cancelled"; m.pauseReason = text(d.reason, "reason"); break;
@@ -115,17 +86,6 @@ function apply(state: ResearchState, event: LedgerEvent): void {
     case "receipt_recorded": m.receipts.push(structuredClone(d.receipt) as Receipt); break;
     case "continuation_requested": m.pass.continuations++; m.pass.stopIds.push(text(d.stopId, "stopId")); break;
     case "evidence_added": m.evidence.push(structuredClone(d.evidence) as Evidence); break;
-    case "segment_started": {
-      const s = structuredClone(d.segment) as Segment;
-      if (s.index !== m.segments.length) throw new ResearchError("Research ledger segment ordering is invalid");
-      m.segments.push(s); break;
-    }
-    case "run_logged": m.runs.push(structuredClone(d.run) as Run); break;
-    case "run_flagged": {
-      const r = m.runs.find(r => r.id === d.runId);
-      if (!r) throw new ResearchError("Flag refers to an unknown run");
-      r.flagReason = text(d.reason, "reason"); break;
-    }
     case "notes_updated": m.notes = typeof d.notes === "string" ? d.notes : ""; m.pass.planned = true; break;
     case "usage_recorded": {
       const tokens = integer(d.tokens, "tokens", 0, Number.MAX_SAFE_INTEGER); const cost = positiveNumber(d.cost, "cost", Number.MAX_VALUE, true);
@@ -133,7 +93,6 @@ function apply(state: ResearchState, event: LedgerEvent): void {
       if (d.source === "children") { m.pass.childTokens += tokens; m.pass.childCost += cost; }
       break;
     }
-    case "critic_recorded": m.critics.push(structuredClone(d.critic) as Critic); break;
     case "verdict_issued": {
       const v = structuredClone(d.verdict) as Verdict;
       m.verdicts.push(v); m.phase = v.disposition === "conclusive" ? "completed" : "paused";
@@ -158,6 +117,7 @@ export function restore(entries: readonly SessionEntry[]): ResearchState {
   for (const entry of researchEntries(entries)) {
     const raw = object(entry.data, "research event");
     if (raw.schemaVersion !== 1) throw new ResearchError("Unsupported research ledger version; update the extension or run /deep-research reset-ledger");
+    if (typeof raw.type === "string" && RETIRED_EVENT_TYPES.includes(raw.type)) continue;
     const e = raw as unknown as LedgerEvent;
     text(e.id, "event.id"); text(e.missionId, "event.missionId"); choice(e.type, EVENT_TYPES, "event.type");
     if (!Number.isFinite(Date.parse(e.at))) throw new ResearchError("Corrupt research event timestamp");
@@ -192,21 +152,7 @@ export function modeEvent(state: ResearchState, mode: Mode, at = new Date().toIS
   const m = current(state);
   if (m.phase !== "active" && m.phase !== "paused") throw new ResearchError(`Mission is ${m.phase}; only an open mission can change mode`);
   if (m.mode === mode) throw new ResearchError(`Mission is already in ${mode} mode`);
-  assertModeConsent(mode, m);
   return makeEvent(m.id, "mode_set", { mode, previousMode: m.mode }, at);
-}
-/** Permission profiles replace rather than accumulate; choosing harness also revokes unrestricted exec. */
-function executionSettings(m: Mission, raw: unknown): { allowHarness: boolean; allowExec: boolean } {
-  if (m.phase !== "active" && m.phase !== "paused") throw new ResearchError(`Mission is ${m.phase}; only an open mission can change execution permission`);
-  const permission = choice(raw, ["harness", "exec", "deny"], "permission");
-  if (permission !== "deny" && m.mode === "web") throw new ResearchError("Execution permission is only supported in data/mixed mode; use /deep-research mode data|mixed first");
-  return { allowHarness: permission === "harness", allowExec: permission === "exec" };
-}
-/** Operator-only consent, independent of pass lifecycle and budgets. */
-export function executionEvent(state: ResearchState, permission: "harness" | "exec" | "deny", at = new Date().toISOString()): LedgerEvent {
-  const m = current(state);
-  executionSettings(m, permission);
-  return makeEvent(m.id, "execution_set", { permission, previous: { allowHarness: m.allowHarness, allowExec: m.allowExec } }, at);
 }
 export function lifecycleEvent(state: ResearchState, op: "resume" | "pause" | "cancel" | "clear", at = new Date().toISOString(), reason?: string): LedgerEvent {
   if (state.intake) {
@@ -239,14 +185,12 @@ export function summary(state: ResearchState): unknown {
   const m = state.mission;
   const intake = state.intake ? { intake: state.intake } : {};
   if (!m) return { mission: null, ...intake };
-  return { id: m.id, objective: m.objective, mode: m.mode, phase: m.phase, pauseReason: m.pauseReason, spec: m.spec,
-    constraints: m.constraints, deliverables: m.deliverables, allowExec: m.allowExec, allowHarness: m.allowHarness, criticModel: m.criticModel,
+  return { id: m.id, objective: m.objective, mode: m.mode, phase: m.phase, pauseReason: m.pauseReason,
+    constraints: m.constraints, deliverables: m.deliverables,
     pass: { ...m.pass, toolCalls: m.pass.toolCalls.length },
     limits: { continuations: m.maxContinuations, toolCalls: m.maxToolCalls, children: m.maxChildren, minutes: m.maxMinutes, tokens: m.maxTokens ?? null, cost: m.maxCost ?? null },
-    counts: { receipts: m.receipts.length, evidence: m.evidence.length, runs: m.runs.length, segments: m.segments.length },
-    segment: { index: currentSegment(m).index, metric: metricContract(m) ?? null, baselineRunId: baselineRun(m)?.id ?? null,
-      bestRunId: bestRun(m)?.id ?? null, effectToNoise: effectToNoise(m) },
-    evidenceDigest: evidenceDigest(m), notes: m.notes, verdict: m.verdicts.at(-1),
+    counts: { receipts: m.receipts.length, evidence: m.evidence.length },
+    notes: m.notes, verdict: m.verdicts.at(-1),
     evidence: m.evidence.map(({ id, title, stance, locator }) => ({ id, title, stance, locator })), ...intake };
 }
 function receipt(m: Mission, id: unknown, name = "receiptId"): Receipt {
@@ -255,24 +199,21 @@ function receipt(m: Mission, id: unknown, name = "receiptId"): Receipt {
     (m.receipts.length ? `Newest receipts: ${m.receipts.slice(-3).reverse().map(r => `${r.id} (${r.tool})`).join(", ")}` : "No receipts yet."));
   return r;
 }
-function references(m: Mission, value: unknown, name: string, required = true): string[] {
+function references(m: Mission, value: unknown, name: string): string[] {
   const ids = [...new Set(strings(value, name))];
-  if (required && ids.length === 0) throw new ResearchError(`${name} must cite at least one evidence ID`);
-  for (const id of ids) if (!m.evidence.some(e => e.id === id)) {
-    if (m.runs.some(r => r.id === id))
-      throw new ResearchError(`${id} is an experiment run, not an evidence ID. Findings cite evidence IDs (E1, E2, ...): record the run's output as evidence with source "experiment" and the run's receiptId, then cite that evidence ID.`);
+  if (ids.length === 0) throw new ResearchError(`${name} must cite at least one evidence ID`);
+  for (const id of ids) if (!m.evidence.some(e => e.id === id))
     throw new ResearchError(`Unknown evidence ID: ${id}. Existing evidence IDs: ${m.evidence.slice(0, 20).map(e => e.id).join(", ") || "none yet"}${m.evidence.length > 20 ? ", ..." : ""}.`);
-  }
   return ids;
 }
 /**
- * What a file-backed locator may cite from a receipt: files it returned content of, ranges inside the lines it showed,
+ * What a file locator may cite from a receipt: files it returned content of, ranges inside the lines it showed,
  * and a bare file (the whole file) only after a complete read. Completeness never vouches for line numbers: a complete
  * read still cites only lines it showed, and one without line data (non-text) cites no range.
  */
-function assertShown(r: Receipt, locator: string, cwd: string, kind: "File" | "Experiment"): void {
+function assertShown(r: Receipt, locator: string, cwd: string): void {
   const refs = locatorRefs(locator, cwd);
-  if (!refs.length) throw new ResearchError(`${kind} evidence locator must name the file(s) it cites, e.g. src/a.ts:10-20; docs/b.md:4`);
+  if (!refs.length) throw new ResearchError("File evidence locator must name the file(s) it cites, e.g. src/a.ts:10-20; docs/b.md:4");
   for (const ref of refs) {
     const shown = r.files?.find(f => f.path === ref.file);
     if (!shown) throw new ResearchError(`Receipt ${r.id} returned no content of ${ref.file}; read the cited file(s) and use that receipt`);
@@ -295,34 +236,14 @@ function startMission(state: ResearchState, raw: unknown, requestId: string, req
   }
   const settings = intake.settings;
   const p = object(raw, "mission");
-  const metric = p.metric === undefined ? undefined : validateMetric(p.metric, "mission.metric");
-  if (metric && settings.metric && hash(metric) !== hash(settings.metric))
-    throw new ResearchError(`The operator declared metric ${settings.metric.name} (${settings.metric.direction}); the start tool cannot change it`);
   const config = validateConfig({ ...settings, objective: p.objective, mode: p.mode,
-    ...(settings.metric ?? metric ? { metric: settings.metric ?? metric } : {}),
     constraints: [...new Set([...settings.constraints, ...strings(p.constraints, "mission.constraints")])],
     deliverables: [...new Set([...settings.deliverables, ...strings(p.deliverables, "mission.deliverables")])] });
   const data = { config, pass: newPass(at) };
   return { event: makeEvent(intake.id, "mission_created", data, at, requestId, requestHash), result: { missionId: intake.id, ...data } };
 }
-/** Packet schema version; `serialization` separately versions the canonical hash encoding in validation.ts. */
-const CRITIC_PACKET = "deep-research.critic-packet.v2";
-/**
- * The critic brief's snapshot: a review packet projected from the ledger. It carries every evidence item's reviewable
- * fields, every segment and run, and the ledger's `evidenceDigest`, which binds the packet to the full evidence/run
- * state; it omits only ledger bookkeeping the engine itself verifies (recording times and dedupe fingerprints).
- * The critic's answer echoes the digest, and a task receipt's `snapshotHash` of this packet shows the critic was handed
- * exactly this material.
- */
-function criticSnapshot(m: Mission, digest = evidenceDigest(m)) {
-  return { packet: CRITIC_PACKET, serialization: "stable-json.v1", evidenceDigest: digest,
-    objective: m.objective, mode: m.mode, constraints: m.constraints, deliverables: m.deliverables,
-    evidence: m.evidence.map(({ id, source, stance, title, claim, summary, locator, receiptId }) =>
-      ({ id, source, stance, title, claim, summary, locator, receiptId } satisfies Omit<Evidence, "at" | "fingerprint">)),
-    segments: segmentReports(m), notes: m.notes };
-}
 function readView(state: ResearchState, input: Record<string, unknown>): unknown {
-  const view = input.view === undefined ? "summary" : choice(input.view, ["summary", "full", "receipts", "runs", "explore", "critic", "iterate"], "view");
+  const view = input.view === undefined ? "summary" : choice(input.view, ["summary", "full", "receipts", "explore"], "view");
   if (view === "summary") return summary(state);
   if (view === "full") return state.mission ?? null;
   const m = current(state);
@@ -332,25 +253,15 @@ function readView(state: ResearchState, input: Record<string, unknown>): unknown
     const limit = input.limit === undefined ? 12 : integer(input.limit, "limit", 1, 100);
     return { total: receipts.length, offset, receipts: receipts.slice(offset, offset + limit), nextOffset: offset + limit < receipts.length ? offset + limit : null };
   }
-  if (view === "runs") return { segments: segmentReports(m) };
-  const mission = { objective: m.objective, mode: m.mode, constraints: m.constraints, deliverables: m.deliverables };
-  if (view === "explore") return { instructions: EXPLORE_INSTRUCTIONS, outputSchema: EXPLORE_OUTPUT_SCHEMA,
+  return { instructions: EXPLORE_INSTRUCTIONS, outputSchema: EXPLORE_OUTPUT_SCHEMA,
     childrenLeft: Math.max(0, m.maxChildren - m.pass.children),
-    snapshot: { ...mission, knownLocators: [...new Set(m.evidence.map(e => e.locator))], notes: m.notes } };
-  if (view === "critic") return { instructions: CRITIC_INSTRUCTIONS, outputSchema: CRITIC_OUTPUT_SCHEMA, criticModel: m.criticModel ?? null,
-    evidenceIds: m.evidence.map(e => e.id), snapshot: criticSnapshot(m) };
-  const report = segmentReports(m).at(-1)!;
-  return { instructions: ITERATE_INSTRUCTIONS, outputSchema: ITERATE_OUTPUT_SCHEMA, snapshot: { ...mission, segment: report.segment.index, metric: report.metric ?? null,
-    baselineRunId: report.baselineId, bestRunId: report.bestId, effectToNoise: report.effectToNoise, counts: report.counts,
-    recentRuns: report.runs.slice(-10), flaggedRuns: report.runs.filter(r => r.flagReason).map(r => ({ id: r.id, reason: r.flagReason })),
-    harness: { file: "./autoresearch.sh", run: "bash autoresearch.sh", allowed: m.allowHarness || m.allowExec,
-      contract: "exit non-zero on failure; print METRIC <name>=<number> lines (primary + secondary); optional ASI <key>=<value> learning lines; deterministic workload, fixed seeds, no live network" },
-    notes: m.notes } };
+    snapshot: { objective: m.objective, mode: m.mode, constraints: m.constraints, deliverables: m.deliverables,
+      knownLocators: [...new Set(m.evidence.map(e => e.locator))], notes: m.notes } };
 }
 /** Pure operation preparation; the adapter persists the event before reporting success. */
 export function prepareOperation(state: ResearchState, raw: unknown, toolCallId: string, evaluator: string, cwd: string, at = new Date().toISOString()): Prepared {
   const input = object(raw);
-  const op = choice(input.op, ["read", "start", "evidence", "segment", "run", "flag_run", "notes", "critic", "verdict", "export"], "op");
+  const op = choice(input.op, ["read", "start", "evidence", "notes", "verdict", "export"], "op");
   if (op === "read") return { result: readView(state, input) };
   if (op === "export") return { result: current(state) };
   const requestId = input.requestId === undefined ? toolCallId : text(input.requestId, "requestId", 200);
@@ -367,12 +278,11 @@ export function prepareOperation(state: ResearchState, raw: unknown, toolCallId:
   switch (op) {
     case "evidence": {
       const e = object(input.evidence, "evidence");
-      const source = choice(e.source, ["web", "file", "listing", "experiment"], "evidence.source");
+      const source = choice(e.source, ["web", "file", "listing"], "evidence.source");
       if (m.mode === "web" && source !== "web") throw new ResearchError(`Evidence source ${source} is not allowed in web mode. Web missions record every source as "web": cite the exact URL you opened with read (line-ranged reads of a URL are still "web").`);
       if (m.mode === "data" && source === "web") throw new ResearchError("Data missions cannot record web evidence. Only the user can switch modes (/deep-research mode mixed).");
       const r = receipt(m, e.receiptId);
-      // A crashed run is an experiment result; a failed read or fetch returned no content.
-      if (r.isError && !(source === "experiment" && Object.hasOwn(EXECUTION_TOOLS, r.tool))) throw new ResearchError("A failed fetch/read is not evidence of source contents");
+      if (r.isError) throw new ResearchError("A failed fetch/read is not evidence of source contents");
       const locator = source === "web" ? canonicalUrl(urlFetchTarget(text(e.locator, "locator", 4000))) : text(e.locator, "locator", 4000);
       if (source === "web") {
         if (r.tool !== "read") throw new ResearchError(`Receipt ${r.id} is a ${r.tool} result; search results, grep matches on a URL, github results and task summaries are leads. Read that exact URL (read path=<url>, line ranges allowed), then cite the read receipt.`);
@@ -383,9 +293,9 @@ export function prepareOperation(state: ResearchState, raw: unknown, toolCallId:
         // Scout reports (`read agent://…`) and task summaries are leads; file evidence needs the file itself.
         if (!Object.hasOwn(LOCAL_CONTENT_TOOLS, r.tool) || !r.files?.length)
           throw new ResearchError("File evidence needs a read of the file or a grep/ast_grep receipt that returned matches in it. Directory listings, glob/find file lists (use source \"listing\" for existence), searches without matches, scout reports (agent://…) and task summaries are leads: read the cited file yourself first");
-        assertShown(r, locator, cwd, "File");
-      } else if (source === "listing") {
-        // A listing shows that paths exist, never what they contain; the critic sees source "listing" and judges the claim.
+        assertShown(r, locator, cwd);
+      } else {
+        // A listing shows that paths exist, never what they contain; the report labels it "existence only".
         const listed = [...r.listed ?? [], ...(r.files ?? []).map(f => f.path)];
         if (!listed.length) throw new ResearchError("Listing evidence needs a glob/find receipt (or a read/grep/ast_grep receipt) that listed the cited paths");
         const refs = locatorRefs(locator, cwd);
@@ -393,12 +303,6 @@ export function prepareOperation(state: ResearchState, raw: unknown, toolCallId:
         // A listed path also shows that each of its parent directories exists.
         const missing = refs.filter(ref => !listed.some(p => p === ref.file || p.startsWith(`${ref.file}/`))).map(ref => ref.file);
         if (missing.length) throw new ResearchError(`Receipt ${r.id} did not list ${missing.join(", ")}`);
-      } else if (!Object.hasOwn(EXECUTION_TOOLS, r.tool)) {
-        // A run's own output backs the claim directly; a result file backs only the files and lines the receipt showed,
-        // exactly as for source "file", so relabelling evidence cannot widen what a receipt proves.
-        if (!Object.hasOwn(LOCAL_CONTENT_TOOLS, r.tool) || !r.files?.length)
-          throw new ResearchError("Experiment evidence needs the run's own output (bash/eval) or a read of a local result file; scout reports (agent://…) and task summaries are leads");
-        assertShown(r, locator, cwd, "Experiment");
       }
       const claim = text(e.claim, "claim"); const stance = choice(e.stance, ["supports", "contradicts", "context"], "stance");
       const fingerprint = hash({ source, locator, claim: claim.replace(/\s+/g, " ").toLowerCase(), stance });
@@ -408,102 +312,22 @@ export function prepareOperation(state: ResearchState, raw: unknown, toolCallId:
         title: text(e.title, "title", 400), summary: text(e.summary, "summary"), receiptId: r.id };
       return emit("evidence_added", { evidence });
     }
-    case "segment": {
-      if (m.mode === "web") throw new ResearchError("Experiment segments require data or mixed mode");
-      const p = object(input.segment, "segment");
-      const segment: Segment = { index: m.segments.length, at, reason: text(p.reason, "segment.reason", 2000),
-        ...(p.metric !== undefined ? { metric: validateMetric(p.metric, "segment.metric") } : {}) };
-      return emit("segment_started", { segment });
-    }
-    case "run": {
-      if (m.mode === "web") throw new ResearchError("Experiment runs require data or mixed mode");
-      const p = object(input.run, "run"); const r = receipt(m, p.receiptId);
-      // METRIC text in a read, a scout report, a task result or a page is not a measurement; only an executed run's output is.
-      if (!Object.hasOwn(EXECUTION_TOOLS, r.tool))
-        throw new ResearchError(`Receipt ${r.id} is a ${r.tool} result, not an executed run; log the bash/eval call that ran the experiment (e.g. bash autoresearch.sh). Cite existing result files as experiment evidence instead`);
-      const contract = metricContract(m);
-      if (!contract && (p.primaryMetric === undefined || (typeof p.primaryMetric === "string" && !p.primaryMetric.trim())))
-        throw new ResearchError(`run.primaryMetric is required: name one METRIC this run printed (${Object.keys(r.metrics).join(", ") || "none printed"}), or start a segment with a metric so runs inherit it.`);
-      const primaryMetric = p.primaryMetric === undefined && contract ? contract.name : text(p.primaryMetric, "primaryMetric", 64);
-      if (!contract && p.direction !== "lower" && p.direction !== "higher")
-        throw new ResearchError(`run.direction must be "lower" or "higher" (which way is better for ${primaryMetric}).`);
-      const direction = p.direction === undefined && contract ? contract.direction : choice(p.direction, ["lower", "higher"], "direction");
-      if (contract && (contract.name !== primaryMetric || contract.direction !== direction))
-        throw new ResearchError(`Segment ${currentSegment(m).index} measures ${contract.name} (${contract.direction} is better); start a new segment to change the metric or direction`);
-      if (p.checksPassed !== undefined && typeof p.checksPassed !== "boolean") throw new ResearchError("checksPassed must be boolean");
-      if (segmentRuns(m).some(run => run.receiptId === r.id)) throw new ResearchError("This receipt is already logged as a run in the current segment");
-      const value = r.metrics[primaryMetric]; const best = bestRun(m);
-      let outcome: Run["outcome"];
-      if (r.isError) outcome = "crash";
-      else if (p.checksPassed === false || r.metricError || !Number.isFinite(value)) outcome = "checks_failed";
-      else if (!best) outcome = "baseline";
-      else outcome = (direction === "lower" ? value! < best.metrics[primaryMetric]! : value! > best.metrics[primaryMetric]!) ? "keep" : "discard";
-      const run: Run = { id: `R${m.runs.length + 1}`, at, segment: currentSegment(m).index, label: text(p.label, "label", 400),
-        hypothesis: text(p.hypothesis, "hypothesis"), receiptId: r.id, primaryMetric, direction, metrics: r.metrics, asi: r.asi, outcome,
-        ...(typeof p.checksPassed === "boolean" ? { checksPassed: p.checksPassed } : {}), ...(p.notes ? { notes: text(p.notes, "notes") } : {}) };
-      return emit("run_logged", { run });
-    }
-    case "flag_run": {
-      const runId = text(input.runId, "runId", 100);
-      if (!m.runs.some(r => r.id === runId)) throw new ResearchError("Unknown run ID");
-      return emit("run_flagged", { runId, reason: text(input.reason, "reason") });
-    }
     case "notes": return emit("notes_updated", { notes: text(input.notes, "notes", 16_000) });
-    case "critic": {
-      const p = object(input.critic, "critic"); const r = receipt(m, p.receiptId);
-      if (r.isError) throw new ResearchError("A failed tool result cannot substantiate a critic receipt");
-      const reviewer = text(p.evaluator, "evaluator", 200);
-      if (reviewer === m.primaryModel || reviewer === evaluator) throw new ResearchError("A critic must declare an evaluator distinct from the research model");
-      if (m.criticModel && reviewer !== m.criticModel) throw new ResearchError(`Expected configured critic: ${m.criticModel}`);
-      // A blocking task result speaks for its agents; only a single structured critic answer is unambiguous.
-      const answered = r.agents?.filter(a => a.review) ?? [];
-      const review = r.tool === "read" ? r.review : answered.length === 1 ? answered[0]!.review : undefined;
-      if (!review) throw new ResearchError("The response carries no structured critic answer {assessment, summary, concerns, evidenceIds, evidenceDigest}; give the critic the view:\"critic\" brief and its outputSchema");
-      // The critic's own answer names the snapshot it reviewed; a past answer cannot be re-dated to the current snapshot.
-      const digest = evidenceDigest(m);
-      if (review.evidenceDigest !== digest) throw new ResearchError(`This critic answer reviewed a different evidence/run snapshot; spawn a new critic with the current view:"critic" brief`);
-      if (review.evidenceIds.length !== m.evidence.length || !m.evidence.every((e, i) => review.evidenceIds[i] === e.id))
-        throw new ResearchError("The critic must review the complete current evidence set in order");
-      // Every critic is attested, configured or not: a self-declared evaluator would otherwise appear in verdicts and reports.
-      if (p.spawnReceiptId === undefined) throw new ResearchError(`spawnReceiptId is required: run the critic as a task item with agent "${CRITIC_AGENT}", then cite that task call`);
-      const spawn = receipt(m, p.spawnReceiptId, "spawnReceiptId");
-      if (spawn.tool !== "task" || spawn.isError) throw new ResearchError("spawnReceiptId must reference the successful task call that ran the critic");
-      // Attestation ties the model to the agent that produced this response, not to any agent of the same batch.
-      const agent = r.id === spawn.id ? (answered.length === 1 ? answered[0] : undefined)
-        : r.tool === "read" ? spawn.agents?.find(a => r.opened?.some(ref => ref === `agent://${a.id}` || ref.startsWith(`agent://${a.id}/`) || ref.startsWith(`agent://${a.id}:`))) : undefined;
-      if (!agent) throw new ResearchError("The critic response must be a read of agent://<id> for an agent that task spawned, or a blocking task result with exactly one structured critic answer");
-      const ran = agent.fallback ? "a host fallback model" : agent.resolvedModel ?? agent.requestedModel ?? agent.roleModel ?? "an unpinned model";
-      if (ran !== reviewer) throw new ResearchError(`Agent ${agent.id} ran ${ran}, not ${reviewer}; run the critic as agent "${CRITIC_AGENT}" with its model role resolving to exactly that model`);
-      // The echoed digest alone could sit beside an edited or stale snapshot body; the handed material itself must match.
-      const reviewedSnapshotHash = snapshotHash(criticSnapshot(m, digest));
-      if (!agent.briefs?.includes(reviewedSnapshotHash))
-        throw new ResearchError(`Agent ${agent.id}'s task did not carry the current view:"critic" snapshot unchanged; pass the snapshot JSON verbatim and spawn a new critic`);
-      // Instructions added around the brief are not detected; removed or rewritten brief instructions are.
-      if (!agent.instructed)
-        throw new ResearchError(`Agent ${agent.id}'s task did not carry the complete view:"critic" instructions verbatim; pass them unchanged and spawn a new critic`);
-      const critic: Critic = { id: `C${m.critics.length + 1}`, at, evaluator: reviewer, receiptId: r.id, spawnReceiptId: spawn.id, agentId: agent.id, snapshotHash: reviewedSnapshotHash, ...review };
-      return emit("critic_recorded", { critic });
-    }
     case "verdict": {
       const p = object(input.verdict, "verdict");
       const disposition = choice(p.disposition, ["conclusive", "inconclusive"], "disposition");
       if (!Array.isArray(p.findings) || p.findings.length > 100) throw new ResearchError("findings must be an array with at most 100 items");
       const findings = p.findings.map((v, i) => { const f = object(v, `finding[${i}]`); return { claim: text(f.claim, "finding.claim"), evidenceIds: references(m, f.evidenceIds, "finding.evidenceIds") }; });
-      const caveats = strings(p.caveats, "caveats"); const digest = evidenceDigest(m); const critic = m.critics.at(-1);
-      const criticCurrent = critic !== undefined && critic.evidenceDigest === digest
-        && (critic.snapshotHash === undefined || critic.snapshotHash === snapshotHash(criticSnapshot(m, digest)));
+      const caveats = strings(p.caveats, "caveats");
       if (disposition === "conclusive") {
         if (!m.evidence.length || !findings.length) throw new ResearchError("A conclusive verdict needs recorded evidence and cited findings");
         // Contradicting evidence must be confronted: cited by a finding or named (by ID) in a caveat.
         const cited = new Set(findings.flatMap(f => f.evidenceIds)); const caveatText = caveats.join("\n");
         const ignored = m.evidence.filter(e => e.stance === "contradicts" && !cited.has(e.id) && !new RegExp(`\\b${e.id}\\b`).test(caveatText)).map(e => e.id);
         if (ignored.length) throw new ResearchError(`Contradicting evidence ${ignored.join(", ")} must be cited by a finding or addressed by ID in a caveat`);
-        if (m.criticModel && !critic) throw new ResearchError("A configured critic receipt is required before a conclusive verdict");
-        if (critic && (critic.assessment !== "pass" || !criticCurrent)) throw new ResearchError("The critic must pass the CURRENT evidence/run/review packet; re-review after changes");
       } else if (!caveats.length) throw new ResearchError("An inconclusive verdict must explain its limitations in caveats");
       const verdict: Verdict = { id: `V${m.verdicts.length + 1}`, at, evaluator, disposition,
-        confidence: choice(p.confidence, ["low", "medium", "high"], "confidence"), summary: text(p.summary, "summary"), findings, caveats,
-        evidenceDigest: digest, ...(critic && criticCurrent ? { criticId: critic.id } : {}) };
+        confidence: choice(p.confidence, ["low", "medium", "high"], "confidence"), summary: text(p.summary, "summary"), findings, caveats };
       return emit("verdict_issued", { verdict });
     }
   }

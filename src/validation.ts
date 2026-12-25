@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import type { AsiValue } from "./types.ts";
 export class ResearchError extends Error {
   constructor(message: string) { super(message); this.name = "ResearchError"; }
 }
@@ -68,31 +67,4 @@ export function canonicalUrl(value: string): string {
   for (const key of [...u.searchParams.keys()]) if (/^utm_/i.test(key)) u.searchParams.delete(key);
   u.searchParams.sort();
   return u.href;
-}
-// A Set, not a Record: `__proto__` cannot be a plain own key of an object literal.
-const RESERVED_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-/**
- * Harness output contract (Gajae `autoresearch.sh`): `METRIC name=<number>` lines are strict (one bad line invalidates the
- * run); `ASI key=value` learning lines are informational, so malformed or reserved ones are skipped.
- */
-export function parseHarnessOutput(output: string): { metrics: Record<string, number>; asi: Record<string, AsiValue>; error?: string } {
-  const metrics: Record<string, number> = Object.create(null);
-  const asi: Record<string, AsiValue> = Object.create(null);
-  let error: string | undefined;
-  for (const line of output.split(/\r?\n/)) {
-    const a = /^ASI\s+([A-Za-z][A-Za-z0-9_.-]{0,63})\s*=\s*(.{1,500}?)\s*$/.exec(line);
-    if (a) {
-      const raw = a[2]!;
-      if (!RESERVED_KEYS.has(a[1]!) && !Object.hasOwn(asi, a[1]!))
-        asi[a[1]!] = raw === "true" ? true : raw === "false" ? false : /^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/.test(raw) && Number.isFinite(Number(raw)) ? Number(raw) : raw;
-      continue;
-    }
-    if (error || !/^METRIC\s/.test(line)) continue;
-    const m = /^METRIC\s+([A-Za-z][A-Za-z0-9_.-]{0,63})\s*=\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*$/.exec(line);
-    if (!m || !Number.isFinite(Number(m[2]))) { error = `Invalid metric line: ${line.slice(0, 160)}`; continue; }
-    const key = m[1]!;
-    if (RESERVED_KEYS.has(key) || Object.hasOwn(metrics, key)) { error = `Duplicate or reserved metric name: ${key}`; continue; }
-    metrics[key] = Number(m[2]);
-  }
-  return { metrics, asi, ...(error ? { error } : {}) };
 }

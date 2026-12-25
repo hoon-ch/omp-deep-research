@@ -24,14 +24,19 @@ const thinking = arg("thinking", "high");
 const timeoutMs = Number(arg("timeout-min", "30")) * 60_000;
 const suite = JSON.parse(readFileSync(join(BENCH, "cases.json"), "utf8")) as { cases: Case[] };
 const only = arg("cases", "");
-const cases = only ? suite.cases.filter(c => only.split(",").includes(c.id)) : suite.cases;
+const selected = only ? suite.cases.filter(c => only.split(",").includes(c.id)) : suite.cases;
+// `--critic` was removed in 0.8.0, so the frozen mandatory-critic case cannot start: it is reported, not run.
+const cases = selected.filter(c => !c.requiresCritic);
+if (cases.length < selected.length)
+  process.stderr.write(`Skipped ${selected.filter(c => c.requiresCritic).map(c => c.id).join(", ")}: --critic was removed in 0.8.0. This run is not comparable with ten-case runs.\n`);
+if (!cases.length) throw new Error("No runnable case selected");
 const root = join(tmpdir(), "drbench", label);
 const outDir = join(BENCH, "results", "live", label);
 if (existsSync(root) || existsSync(outDir)) throw new Error("Use a unique benchmark label; prior results and sessions must not be overwritten");
 mkdirSync(outDir, { recursive: true });
 // Runs load a snapshot taken at start, so editing the checkout during a long run cannot change the code under test.
 const EXT = join(root, "extension");
-for (const p of ["package.json", "index.ts", "src", "agents"]) cpSync(join(REPO, p), join(EXT, p), { recursive: true });
+for (const p of ["package.json", "index.ts", "src"]) cpSync(join(REPO, p), join(EXT, p), { recursive: true });
 
 function runOne(c: Case, rep: number): Promise<RunScore> {
   const dir = join(root, `${c.id}-r${rep}`); const ws = join(dir, "ws"); const sess = join(dir, "sess");

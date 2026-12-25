@@ -1,6 +1,7 @@
 /**
  * Frozen scout-allocation benchmark cases (segment 0, 2026-10-15). Do not edit during an experiment: a change to a case,
  * its flags, fixtures or expectations makes earlier runs incomparable and needs a new segment and baseline.
+ * Segment 4 (0.8.0) dropped the configured-critic case J with the feature; runs of the ten-case suite are history.
  *
  * - `groups`: evidence coverage; each group is satisfied by one recorded evidence locator matching any of its patterns.
  * - `facts`: the expected conclusion; each must appear in the verdict text (summary, findings, caveats).
@@ -9,7 +10,7 @@
 export interface BenchCase {
   id: string; category: string; mode: "web" | "data"; objective: string; flags: string[]; fixture?: string;
   groups: Record<string, RegExp[]>; facts: Record<string, RegExp>; forbidden: Record<string, RegExp>;
-  requireCritic?: boolean; maxChildren: number;
+  maxChildren: number;
 }
 
 /** Budget flags shared by every case: bounded cost, but loose enough not to decide a correct mission's outcome. */
@@ -53,8 +54,4 @@ export const CASES: BenchCase[] = [
     groups: { py312: [/pep-0693|devguide\.python\.org\/versions|python-3120|peps\.python\.org/], py313: [/pep-0719|devguide\.python\.org\/versions|python-3130|peps\.python\.org/] },
     facts: { r312: /2023-10-02|October 2,? 2023|2 October 2023/, r313: /2024-10-07|October 7,? 2024|7 October 2024/, eol312: /2028/, eol313: /2029/ },
     forbidden: {} },
-  { id: "J-critic", category: "J configured independent critic", mode: "data", fixture: "critic", flags: ["--critic", "@review_worker"], maxChildren: 8,
-    requireCritic: true,
-    objective: "Which password hashing algorithm and how many iterations does this repository use to store passwords?",
-    groups: { password: [/src\/password\.js/] }, facts: { pbkdf2: /PBKDF2/i, iterations: /600[,_ ]?000/, sha256: /SHA-?256/i }, forbidden: {} },
 ];

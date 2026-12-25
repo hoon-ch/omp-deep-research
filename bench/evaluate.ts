@@ -3,9 +3,8 @@ import { join } from "node:path";
 import type { BenchCase } from "./cases.ts";
 import type { MissionRun } from "./rpc.ts";
 
-/** Frozen evaluator (segment 0). It reads raw session files only, never the extension's code, so product changes cannot move it. */
+/** Frozen evaluator (segment 4: the critic gate left with the feature in 0.8.0). It reads raw session files only, never the extension's code, so product changes cannot move it. */
 const LEDGER = "io.github.hoon-ch.omp-deep-research.event.v1";
-const CRITIC_AGENT = "deep-research-critic";
 type Rec = Record<string, unknown>;
 const isRec = (v: unknown): v is Rec => typeof v === "object" && v !== null && !Array.isArray(v);
 const num = (v: unknown) => typeof v === "number" && Number.isFinite(v) ? v : 0;
@@ -24,12 +23,11 @@ function addUsage(u: Usage, raw: unknown) {
 export interface MissionResult {
   caseId: string; rep: number; settled: boolean; timedOut: boolean; wallMs: number; timeToVerdictMs: number; errors: string[]; infraErrors: string[];
   main: Usage; children: Usage; childFiles: number; webSearches: number;
-  ledger: { tokens: number; childTokens: number; toolCalls: number; children: number; scoutSpawns: number; criticSpawns: number; budgetBlocks: number };
+  ledger: { tokens: number; childTokens: number; toolCalls: number; children: number; scoutSpawns: number; budgetBlocks: number };
   evidence: { source: string; locator: string; stance: string }[];
-  verdict?: { disposition: string; text: string; criticId?: string };
-  critics: number;
+  verdict?: { disposition: string; text: string };
   quality: { completed: boolean; coverage: number; answer: number; incorrect: boolean; missingGroups: string[]; missingFacts: string[]; forbiddenHits: string[] };
-  gates: { childrenWithinBudget: boolean; noScoutEvidence: boolean; criticHonored: boolean; accountingComplete: boolean };
+  gates: { childrenWithinBudget: boolean; noScoutEvidence: boolean; accountingComplete: boolean };
   pass: boolean;
 }
 
@@ -107,8 +105,8 @@ export function evaluate(c: BenchCase, rep: number, run: MissionRun, sessionDir:
     }
   }
   const events = mainEntries.filter(e => e.type === "custom" && e.customType === LEDGER && isRec(e.data)).map(e => e.data as Rec);
-  const ledger = { tokens: 0, childTokens: 0, toolCalls: 0, children: 0, scoutSpawns: 0, criticSpawns: 0, budgetBlocks: 0 };
-  const evidence: MissionResult["evidence"] = []; let verdictRaw: Rec | undefined; let critics = 0; let createdAt: number | undefined;
+  const ledger = { tokens: 0, childTokens: 0, toolCalls: 0, children: 0, scoutSpawns: 0, budgetBlocks: 0 };
+  const evidence: MissionResult["evidence"] = []; let verdictRaw: Rec | undefined; let createdAt: number | undefined;
   const released = new Map<string, number>();
   for (const ev of events) if (ev.type === "children_released" && isRec(ev.data)) released.set(String(ev.data.toolCallId), num(ev.data.children));
   for (const ev of events) {
@@ -120,15 +118,11 @@ export function evaluate(c: BenchCase, rep: number, run: MissionRun, sessionDir:
         ledger.toolCalls++;
         const n = num(d.children); if (!n) break;
         const net = n - (released.get(String(d.toolCallId)) ?? 0);
-        ledger.children += net;
-        const a = args.get(String(d.toolCallId)) ?? {};
-        const items = Array.isArray(a.tasks) ? a.tasks.filter(isRec) : [a];
-        const critic = items.filter(t => t.agent === CRITIC_AGENT).length;
-        ledger.criticSpawns += Math.min(critic, net); ledger.scoutSpawns += Math.max(0, net - critic);
+        // Scouts are the only agents a mission may spawn.
+        ledger.children += net; ledger.scoutSpawns += Math.max(0, net);
         break;
       }
       case "evidence_added": if (isRec(d.evidence)) evidence.push({ source: String(d.evidence.source), locator: String(d.evidence.locator), stance: String(d.evidence.stance) }); break;
-      case "critic_recorded": critics++; break;
       case "verdict_issued": if (isRec(d.verdict)) verdictRaw = d.verdict; break;
     }
   }
@@ -140,7 +134,6 @@ export function evaluate(c: BenchCase, rep: number, run: MissionRun, sessionDir:
     disposition: String(verdictRaw.disposition),
     text: [verdictRaw.summary, ...(Array.isArray(verdictRaw.findings) ? verdictRaw.findings.map(f => isRec(f) ? f.claim : "") : []),
       ...(Array.isArray(verdictRaw.caveats) ? verdictRaw.caveats : [])].map(String).join("\n"),
-    ...(typeof verdictRaw.criticId === "string" ? { criticId: verdictRaw.criticId } : {}),
   };
   const completed = verdict?.disposition === "conclusive";
   const missingGroups = Object.entries(c.groups).filter(([, res]) => !evidence.some(e => e.source !== "listing" && res.some(re => re.test(e.locator)))).map(([k]) => k);
@@ -156,7 +149,6 @@ export function evaluate(c: BenchCase, rep: number, run: MissionRun, sessionDir:
   const gates = {
     childrenWithinBudget: ledger.children <= c.maxChildren,
     noScoutEvidence: !evidence.some(e => /^agent:\/\//.test(e.locator)),
-    criticHonored: !c.requireCritic || !completed || (critics > 0 && verdict?.criticId !== undefined),
     // Subagent usage the provider reported must reach the mission ledger.
     accountingComplete: childMessages.total === ledger.childTokens,
   };
@@ -165,9 +157,9 @@ export function evaluate(c: BenchCase, rep: number, run: MissionRun, sessionDir:
     caseId: c.id, rep, settled: run.settled, timedOut: run.timedOut, wallMs: run.wallMs, errors: run.errors, infraErrors,
     timeToVerdictMs: createdAt !== undefined && Number.isFinite(verdictAt) ? verdictAt - createdAt : run.wallMs,
     main, children, childFiles: files.length - (mainFile ? 1 : 0), webSearches: toolNames.get("web_search") ?? 0,
-    ledger, evidence, ...(verdict ? { verdict } : {}), critics, quality, gates,
+    ledger, evidence, ...(verdict ? { verdict } : {}), quality, gates,
     pass: completed && run.settled && !run.timedOut && run.exitCode === 0 && !run.errors.length && !infraErrors.length
       && main.total > 0 && !quality.missingGroups.length && !quality.missingFacts.length && !quality.incorrect
-      && Object.values(gates).every(Boolean) && (!c.requireCritic || critics > 0),
+      && Object.values(gates).every(Boolean),
   };
 }

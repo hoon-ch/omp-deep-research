@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { makeEvent } from "../src/engine.ts";
+import { makeEvent, summary } from "../src/engine.ts";
 import { exportReport, renderReport, statusText } from "../src/report.ts";
 import { Ledger, NOW, VERDICT } from "./helpers.ts";
 
@@ -22,11 +22,28 @@ test("report distinguishes incomplete research from a saved verdict", () => {
 test("untrusted text cannot inject images, links or HTML into the report", () => {
   const l = new Ledger(); l.start({ mode: "mixed" });
   l.evidence({ title: "![x](https://evil.example/?leak=1) <img src=x onerror=alert(1)>", summary: "[click](javascript:alert(1)) https://evil.example/a" });
-  l.op({ op: "run", run: { label: "<script>x</script>", hypothesis: "h", receiptId: l.receipt({ tool: "bash", metrics: { ms: 3 }, asi: { note: "![i](http://e/x)" } }).id, primaryMetric: "ms", direction: "lower" } });
+  l.op({ op: "notes", notes: "<script>x</script> ![i](http://e/x)" });
   const report = renderReport(l.state().mission!);
   for (const raw of ["![x](", "[click](", "https://evil", "<script>", "![i]("]) assert.ok(!report.includes(raw), raw);
   assert.doesNotMatch(report, /(?<!\\)<(img|script)/);
-  assert.match(report, /### Segment 0: Mission start/); assert.match(report, /Baseline: R1/);
+  assert.match(report, /## Working notes/);
+});
+test("records written before 0.8.0 still render: experiment evidence, receipts with metrics and a critic-gated verdict", () => {
+  const dir = mkdtempSync(join(tmpdir(), "omp-export-legacy-"));
+  try {
+    const l = new Ledger(); const id = l.start({ mode: "data" }).id;
+    const receipt = { id: "bash-1", tool: "bash", at: NOW, inputHash: "i", outputHash: "o", preview: "METRIC ms=3", isError: false, links: [], metrics: { ms: 3 }, asi: { cache: "cold" },
+      agents: [{ id: "Crit", roleModel: "test/critic", briefs: ["a".repeat(64)], instructed: true, review: { assessment: "pass", summary: "Fine", concerns: [], evidenceIds: ["E1"], evidenceDigest: "d".repeat(64) } }] };
+    l.add(makeEvent(id, "receipt_recorded", { receipt }, NOW));
+    l.add(makeEvent(id, "evidence_added", { evidence: { id: "E1", at: NOW, fingerprint: "f", source: "experiment", title: "Baseline run", claim: "The baseline took 3 ms",
+      summary: "Observed in the run's output", locator: "bash autoresearch.sh (R1)", receiptId: "bash-1", stance: "supports" } }, NOW));
+    l.add(makeEvent(id, "verdict_issued", { verdict: { ...VERDICT, id: "V1", at: NOW, evaluator: "test/main", evidenceDigest: "d".repeat(64), criticId: "C1" } }, NOW));
+    const state = l.state();
+    assert.equal(state.mission!.phase, "completed");
+    assert.match(statusText(state), /Evidence 1 · receipts 1/); assert.match(JSON.stringify(summary(state)), /"id":"E1"/);
+    assert.match(renderReport(state.mission!), /\*\*Baseline run\*\* · experiment · supports/);
+    assert.equal(exportReport(state, dir).files.length, 3);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 test("exports three readable files without overwriting existing reports", () => {
   const dir = mkdtempSync(join(tmpdir(), "omp-export-test-"));

@@ -1,24 +1,19 @@
-import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { resolve as resolvePath } from "node:path";
-import { budgetReason, ENTRY_TYPE, executionEvent, intakeEvent, lifecycleEvent, makeEvent, modeEvent, prepareOperation, researchEntries, resetEvent, restore, spendReason, startEvent } from "./src/engine.ts";
+import { budgetReason, ENTRY_TYPE, intakeEvent, lifecycleEvent, makeEvent, modeEvent, prepareOperation, researchEntries, resetEvent, restore, spendReason, startEvent } from "./src/engine.ts";
 import { answerText, citationNudge, citedUrls, FETCHED_ENTRY, fetchedUrls, persistedKeys, SKILL_PATH, unfetched, urlKey } from "./src/citations.ts";
-import { HELP, parseCommand, specConfig } from "./src/command.ts";
-import { blockedReason, childBlockedReason, executionGuidance, INTAKE_POLICY, intakeBlockedReason, isAcquisition, SUFFICIENCY_POLICY, systemPolicy, taskItemCount } from "./src/policy.ts";
+import { HELP, parseCommand } from "./src/command.ts";
+import { blockedReason, childBlockedReason, INTAKE_POLICY, intakeBlockedReason, isAcquisition, MISSION_POLICY, SUFFICIENCY_POLICY, taskItemCount } from "./src/policy.ts";
 import { buildReceipt } from "./src/receipts.ts";
 import { exportReport, statusText } from "./src/report.ts";
-import { runTable } from "./src/runs.ts";
 import { toolSchema } from "./src/schema.ts";
-import { parseSpec } from "./src/spec.ts";
 import { object, ResearchError } from "./src/validation.ts";
 import type { HostAPI, HostContext, HostUsage, StopEvent, ToolResult } from "./src/host.ts";
-import type { LedgerEvent, Mission, MissionSettings, ResearchState, SessionEntry } from "./src/types.ts";
+import type { LedgerEvent, Mission, ResearchState, SessionEntry } from "./src/types.ts";
 
 const modelId = (ctx: HostContext) => ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : "unknown-host-model";
 const isMain = (ctx: HostContext) => ctx.agent.kind === "main";
 const messageOf = (e: unknown) => e instanceof Error ? e.message : String(e);
 const STATUS_KEY = "omp-deep-research";
-const PLAN_GUIDANCE = 'Before the first acquisition of this pass, record your plan with deep_research op="notes" in 3-5 short lines (the sub-questions and the sources or experiments you will check) and tell the user the plan in a sentence. Then continue without waiting for approval.';
+const PLAN_GUIDANCE = 'Before the first acquisition of this pass, record your plan with deep_research op="notes" in 3-5 short lines (the sub-questions and the sources you will check) and tell the user the plan in a sentence. Then continue without waiting for approval.';
 const PROTOCOL_GUIDANCE = "Read skill://deep-research/mission.md first if you have not in this session; reading a skill is never counted against the mission.";
 
 type Loaded = { state: ResearchState; error?: undefined } | { state?: undefined; error: string };
@@ -190,7 +185,7 @@ export default function deepResearch(pi: HostAPI): void {
     const s = load(ctx).state;
     // External evidence is never interpolated into the system prompt.
     if (s?.intake) return { systemPrompt: [...event.systemPrompt, INTAKE_POLICY] };
-    if (s?.mission?.phase === "active") return { systemPrompt: [...event.systemPrompt, systemPolicy(s.mission)] };
+    if (s?.mission?.phase === "active") return { systemPrompt: [...event.systemPrompt, MISSION_POLICY] };
   });
   pi.on("session.compacting", (_event, ctx) => {
     if (!isMain(ctx)) return;
@@ -220,7 +215,7 @@ export default function deepResearch(pi: HostAPI): void {
       return reason ? { block: true, reason } : undefined;
     }
     if (!m || m.phase !== "active") return;
-    const blocked = blockedReason(m, event.toolName, event.input, ctx.cwd);
+    const blocked = blockedReason(m, event.toolName, event.input);
     if (blocked) return { block: true, reason: blocked };
     // Parallel tool calls in one message reach this hook before the notes call executes, so a pending plan counts.
     if (event.toolName === "deep_research" && event.input.op === "notes") planningPasses.add(m.pass.id);
@@ -240,7 +235,7 @@ export default function deepResearch(pi: HostAPI): void {
     flushChildUsage(ctx);
     const m = activeMission(ctx);
     if (!m || !m.pass.toolCalls.includes(event.toolCallId) || m.receipts.some(r => r.id === event.toolCallId)) return;
-    const receipt = buildReceipt(event, spec => ctx.models.resolve(spec), ctx.cwd);
+    const receipt = buildReceipt(event, ctx.cwd);
     persist(makeEvent(m.id, "receipt_recorded", { receipt }));
     // A task call the host rejected (e.g. failed validation) or that spawned fewer agents than items must not keep
     // consuming --max-children. Without host-reported agents, a successful call keeps its charge.
@@ -286,13 +281,13 @@ export default function deepResearch(pi: HostAPI): void {
     persist(makeEvent(m.id, "continuation_requested", { stopId }));
     const last = m.pass.continuations + 1 >= m.maxContinuations;
     return { continue: true, additionalContext: last
-      ? "Final Deep Research continuation for this pass: read the durable mission and save a best-effort verdict NOW. Use inconclusive with caveats when evidence is insufficient. Do not launch new searches or experiments."
+      ? "Final Deep Research continuation for this pass: read the durable mission and save a best-effort verdict NOW. Use inconclusive with caveats when evidence is insufficient. Do not launch new searches."
       : `Deep Research has no verdict for this active pass. Read the durable mission with deep_research and assess sufficiency before acquiring anything else. ${SUFFICIENCY_POLICY} Persist the resulting structured verdict within the remaining budget. Never fabricate sources or continue after cancellation.` };
   });
 
   pi.registerTool({
     name: "deep_research", label: "Deep Research", loadMode: "essential", approval: "write",
-    description: "Operate a Deep Research mission: the audited mode (evidence ledger, budgets, verdict) that exists only after the user's /deep-research command. A research request in plain language needs no mission: research it directly and never call this tool for it. op='start' only completes an intake that command opened, with objective/mode/constraints/deliverables. Read summary/full/receipts/runs and research briefs; record receipt-backed evidence, runs, notes, critics and verdicts; export only when requested. Budgets, execution permission and critic configuration come only from the user, as do pause/resume/cancel/clear and changes to an existing mission's mode. Never replace active or paused work. No network or code execution occurs inside this tool. Protocol: skill://deep-research/mission.md.",
+    description: "Operate a Deep Research mission: the audited mode (evidence ledger, budgets, verdict) that exists only after the user's /deep-research command. A research request in plain language needs no mission: research it directly and never call this tool for it. op='start' only completes an intake that command opened, with objective/mode/constraints/deliverables. Read summary/full/receipts and the scout brief; record receipt-backed evidence, notes and verdicts; export only when requested. A mission only reads: nothing grants commands or edits. Budgets come only from the user, as do pause/resume/cancel/clear and changes to an existing mission's mode. Never replace active or paused work. No network or code execution occurs inside this tool. Protocol: skill://deep-research/mission.md.",
     parameters: toolSchema(pi.zod),
     async execute(toolCallId, input, signal, _onUpdate, ctx) {
       try {
@@ -303,12 +298,12 @@ export default function deepResearch(pi: HostAPI): void {
         const prepared = prepareOperation(s, raw, toolCallId, modelId(ctx), ctx.cwd);
         // Persist before returning success. If persistence throws, the caller sees an error.
         if (prepared.event) persist(prepared.event);
-        const m = raw.op === "start" && prepared.event ? state(ctx).mission! : undefined;
+        const started = raw.op === "start" && prepared.event !== undefined;
         const verdict = raw.op === "verdict" && prepared.event ? state(ctx).mission!.verdicts.at(-1)! : undefined;
         // A mission started mid-turn has not seen the mission system policy yet; return it with the start result.
         const result = raw.op === "export" ? exportReport(s, ctx.cwd)
-          : m ? { ...object(prepared.result),
-            next: ["Mission started.", PROTOCOL_GUIDANCE, PLAN_GUIDANCE, "Continue in this turn: research it now within its budgets and finish with a verdict.", executionGuidance(m)].filter(Boolean).join(" "), policy: systemPolicy(m) }
+          : started ? { ...object(prepared.result),
+            next: `Mission started. ${PROTOCOL_GUIDANCE} ${PLAN_GUIDANCE} Continue in this turn: research it now within its budgets and finish with a verdict.`, policy: MISSION_POLICY }
           : verdict ? { ...object(prepared.result),
             next: "Verdict saved. Now answer the user in chat: the disposition and confidence, each finding with its evidence IDs and sources, and every caveat. Mention that /deep-research export writes report.md locally." +
               (verdict.disposition === "inconclusive" ? " The mission is paused; /deep-research resume starts a follow-up pass." : "") }
@@ -322,20 +317,12 @@ export default function deepResearch(pi: HostAPI): void {
       }
     },
   });
-  /** Resolves the operator's critic selector to the host's canonical `provider/id`; never substitutes. */
-  function resolveCritic(ctx: HostContext, settings: MissionSettings) {
-    if (!settings.criticModel) return;
-    const model = ctx.models.resolve(settings.criticModel);
-    if (!model) throw new ResearchError(`Configured critic is unavailable: ${settings.criticModel}. No model substitution was made.`);
-    settings.criticModel = `${model.provider}/${model.id}`;
-    if (settings.criticModel === modelId(ctx)) throw new ResearchError("Select a critic model distinct from the main research model");
-  }
   pi.registerCommand("deep-research", {
-    description: "Audited research mission (ledger, budgets, verdict); plain-language research needs no command. intake, spec, harness, status, runs, mode, allow, deny, pause, resume, cancel, clear, export",
+    description: "Audited research mission (ledger, budgets, verdict); plain-language research needs no command. intake, status, mode, pause, resume, cancel, clear, export",
     async handler(args, ctx) {
       try {
         if (!isMain(ctx)) throw new ResearchError("Start research in the main OMP session");
-        const command = parseCommand(args, modelId(ctx));
+        const command = parseCommand(args);
         if (command.op === "help") { output(ctx, HELP); return; }
         if (command.op === "reset-ledger") {
           const l = load(ctx);
@@ -344,25 +331,10 @@ export default function deepResearch(pi: HostAPI): void {
           persist(resetEvent(l.error ?? "Operator reset")); refresh(ctx); output(ctx, "Research ledger reset. Earlier events stay in the session history but are no longer replayed."); return;
         }
         if (command.op === "status") { output(ctx, statusText(state(ctx))); return; }
-        if (command.op === "runs") {
-          const m = state(ctx).mission;
-          if (!m) throw new ResearchError("No mission");
-          output(ctx, runTable(m, 40).join("\n")); return;
-        }
         if (command.op === "export") { const { directory } = exportReport(state(ctx), ctx.cwd); output(ctx, `Report written to ${directory}/report.md (also mission.json and ledger.jsonl).`); return; }
         if (command.op === "mode") {
           persist(modeEvent(state(ctx), command.mode));
           output(ctx, `Mission mode set to ${command.mode}. Existing evidence is kept; new evidence and tools follow the new mode.`); return;
-        }
-        if (command.op === "allow" || command.op === "deny") {
-          const permission = command.op === "allow" ? command.permission : "deny";
-          persist(executionEvent(state(ctx), permission));
-          output(ctx, permission === "deny"
-            ? "Execution permission revoked. Future active-research harness writes and bash/eval calls are blocked; already-running commands are not stopped."
-            : permission === "harness"
-              ? "Harness permission enabled; unrestricted exec revoked. Only writing ./autoresearch.sh and running `bash autoresearch.sh` are allowed. The harness is arbitrary code, not an OS sandbox."
-              : "Exec permission enabled: bash/eval can modify your machine. This is not an OS sandbox.", permission === "deny" ? "info" : "warning");
-          output(ctx, "Existing evidence, phase and budgets are kept. If paused, use /deep-research resume to continue."); return;
         }
         if (["pause", "cancel", "clear"].includes(command.op)) {
           const before = state(ctx);
@@ -371,34 +343,20 @@ export default function deepResearch(pi: HostAPI): void {
           if (busy) ctx.abort();
           refresh(ctx); output(ctx, `Research ${command.op} saved. Session ledger retained.`); return;
         }
-        const runsTurn = command.op === "start" || command.op === "spec" || command.op === "intake" || command.op === "resume";
-        // OMP 18.6.1 print mode queues a command's follow-up turn but exits without running it (and never flushes the session).
-        if (runsTurn && (ctx.mode === "print" || ctx.mode === "json"))
+        // What remains (start, intake, resume) queues an agent turn. OMP 18.6.1 print mode queues it but exits without running it (and never flushes the session).
+        if (ctx.mode === "print" || ctx.mode === "json")
           throw new ResearchError("omp -p cannot run a mission started by a command; use interactive omp or `omp --mode rpc --no-ui` (send the command as a prompt and wait for session_settled)");
-        if (command.op === "intake" && !ctx.hasUI) throw new ResearchError("An intake needs an interactive UI to ask clarifying questions; headless runs must use --mode or --spec");
+        if (command.op === "intake" && !ctx.hasUI) throw new ResearchError("An intake needs an interactive UI in case the agent has to ask a question; headless runs must use --mode");
         await ctx.waitForIdle();
-        if (command.op === "start" || command.op === "intake" || command.op === "spec") {
-          const settings = command.op === "start" ? command.config : command.settings;
-          resolveCritic(ctx, settings);
-          if (command.op === "spec") {
-            const path = resolvePath(ctx.cwd, command.path);
-            let text: string;
-            try { text = readFileSync(path, "utf8"); } catch (e) { throw new ResearchError(`Cannot read spec ${command.path}: ${messageOf(e)}`); }
-            const config = specConfig(parseSpec(text, command.path), command.settings, { path, sha256: createHash("sha256").update(text).digest("hex") }, command.mode);
-            persist(startEvent(state(ctx), config));
-          } else persist(command.op === "start" ? startEvent(state(ctx), command.config) : intakeEvent(state(ctx), command.draft, command.settings));
-          if (settings.allowExec) output(ctx, "Execution enabled by --allow-exec: bash/eval can modify your machine. This is not an OS sandbox.", "warning");
-          else if (settings.allowHarness) output(ctx, "Harness enabled by --harness: the agent may write and run ./autoresearch.sh, which is arbitrary code. This is not an OS sandbox.", "warning");
-        } else if (command.op === "resume") persist(lifecycleEvent(state(ctx), "resume"));
+        if (command.op === "start") persist(startEvent(state(ctx), command.config));
+        else if (command.op === "intake") persist(intakeEvent(state(ctx), command.draft, command.settings));
+        else persist(lifecycleEvent(state(ctx), "resume"));
         refresh(ctx);
-        const mission = state(ctx).mission;
-        const guidance = command.op !== "intake" && mission ? executionGuidance(mission) : undefined;
-        if (guidance) output(ctx, "Execution is off: this mission only reads. If experiments are needed, /deep-research allow harness (only ./autoresearch.sh) or allow exec (any bash/eval) turns it on.");
         // Queued behind the command; interactive and RPC hosts run it once the command returns.
         await pi.sendUserMessage(command.op === "intake"
           ? `A Deep Research intake is open. Draft objective from the user: ${JSON.stringify(command.draft || "(none)")}. ${PROTOCOL_GUIDANCE} Settle the objective, constraints, deliverables and the mission mode (web, data or mixed) from the request and tell the user your reading in a sentence; ask one question only if its answer would change what is researched. Then call deep_research(op='start') and, once it succeeds, carry out the research immediately in the same turn.`
           : `Run the active OMP Deep Research mission. ${PROTOCOL_GUIDANCE} First call deep_research(op='read') for its explicit objective, mode, constraints and remaining budgets. ` + PLAN_GUIDANCE + " Identify mandatory questions and inspect relevant authoritative sources. Follow the adaptive scout-allocation policy: choose zero, one or multiple scouts for unresolved source-discovery work, merge overlapping lanes, and use cheap direct source checks when appropriate; independent question count alone does not justify fan-out. Assess task-dependent sufficiency before additional acquisition; inspect actual sources, record evidence receipts, and finish with an honest structured verdict. " +
-            "Never modify product code or OMP's existing goal. Respect interruption. A conclusive or inconclusive verdict ends this pass. " + (guidance ?? ""), { attribution: "agent" });
+            "Never modify product code or OMP's existing goal. Respect interruption. A conclusive or inconclusive verdict ends this pass.", { attribution: "agent" });
       } catch (error) {
         output(ctx, messageOf(error), "error");
       }

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, existsSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import deepResearch from "../index.ts";
@@ -21,13 +21,12 @@ function mockHost() {
   const ctx: CommandContext = {
     cwd: mkdtempSync(join(tmpdir(), "omp-research-test-")), hasUI: true,
     model: { provider: "test", id: "main" }, agent: { kind: "main", id: "session-test" },
-    models: { resolve: s => s === "test/critic" ? { provider: "test", id: "critic" } : undefined },
     sessionManager: { getBranch: () => entries, getSessionId: () => "session-test" },
     ui: { notify: (message, kind) => notifications.push({ message, kind }), setStatus: (_key, value) => { status = value; } },
     abort: () => { aborted = true; }, hasPendingMessages: () => pending, waitForIdle: async () => {},
   };
   const api: HostAPI = {
-    zod: { string: () => schema, number: () => schema, boolean: () => schema, object: () => schema, array: () => schema, enum: () => schema },
+    zod: { string: () => schema, number: () => schema, object: () => schema, array: () => schema, enum: () => schema },
     setLabel: () => {},
     on: (name, handler) => { handlers.set(name, handler as (event: unknown, ctx: HostContext) => unknown); },
     registerTool: t => { tools.set(t.name, t); }, registerCommand: (name, command) => { commands.set(name, command); },
@@ -209,14 +208,6 @@ test("persistence failures are surfaced and never reported as saved", async () =
     assert.equal(r.isError, true); assert.match(r.content[0]!.text, /disk unavailable/); assert.equal(h.state().mission!.notes, "");
   } finally { h.cleanup(); }
 });
-test("unavailable critic fails before creating a mission and never substitutes models", async () => {
-  const h = mockHost(); try {
-    await h.command("--mode web --critic unknown/model Inspect sources");
-    assert.equal(h.state().mission, undefined); assert.equal(h.prompts.length, 0);
-    assert.ok(h.notifications.some(n => /unavailable/.test(n.message)));
-    await h.command("--mode web --critic test/critic Inspect sources"); assert.equal(h.state().mission!.criticModel, "test/critic");
-  } finally { h.cleanup(); }
-});
 test("switching active branch cannot leak another branch's evidence", async () => {
   const h = mockHost(); try {
     await h.command("--mode web Inspect sources"); const forkAtStart = structuredClone(h.entries); await plan(h); await source(h);
@@ -353,24 +344,6 @@ test("main-session usage from message_end enforces token budgets at the next acq
     assert.equal(h.stop(1), undefined); assert.equal(h.state().mission!.phase, "paused");
   } finally { h.cleanup(); }
 });
-test("harness runs are logged from observed output and listed by the runs command", async () => {
-  const h = mockHost(); try {
-    await h.command("--mode data --harness --metric ms --direction lower Benchmark");
-    await plan(h);
-    const input = { command: "bash autoresearch.sh" };
-    h.emit("tool_call", { toolName: "bash", toolCallId: "b1", input });
-    h.emit("tool_result", { toolName: "bash", toolCallId: "b1", input, isError: false, content: [{ type: "text", text: "ASI cache=cold\nMETRIC ms=12" }] });
-    assert.equal((await h.call({ op: "run", run: { label: "baseline", hypothesis: "h", receiptId: "b1" } })).isError, undefined);
-    assert.deepEqual(h.state().mission!.runs[0]!.asi, { cache: "cold" });
-    assert.equal((await h.call({ op: "evidence", evidence: { source: "experiment", title: "Run finding", claim: "Observed fact", summary: "Measured baseline", locator: "local://baseline", receiptId: "b1", stance: "supports" } }, "finding")).isError, undefined);
-    h.emit("tool_call", { toolName: "bash", toolCallId: "b2", input });
-    h.emit("tool_result", { toolName: "bash", toolCallId: "b2", input, isError: false, content: [{ type: "text", text: "METRIC ms=13" }] });
-    assert.equal((await h.call({ op: "run", run: { label: "candidate", hypothesis: "h", receiptId: "b2" } }, "run-2")).isError, undefined);
-    await h.command("runs");
-    const table = h.notifications.at(-1)!.message;
-    assert.match(table, /R1 +baseline +12/); assert.match(table, /R2 +discard +13/);
-  } finally { h.cleanup(); }
-});
 test("an unreadable ledger fails closed until the operator resets it", async () => {
   const h = mockHost(); try {
     await h.command("--mode web Inspect sources");
@@ -382,74 +355,33 @@ test("an unreadable ledger fails closed until the operator resets it", async () 
     assert.equal(h.state().mission, undefined);
   } finally { h.cleanup(); }
 });
-test("spec command starts from a file; mode command changes an open mission", async () => {
+test("the mode command changes an open mission; a subagent cannot run commands", async () => {
   const h = mockHost(); try {
-    writeFileSync(join(h.ctx.cwd, "plan.md"), "# Compare parsers\ndeep-research-mode: mixed\n## Deliverables\n- Table\n");
-    await h.command("--spec plan.md");
-    const m = h.state().mission!;
-    assert.equal(m.objective, "Compare parsers"); assert.equal(m.mode, "mixed"); assert.match(m.spec!.path, /plan\.md$/); assert.ok(m.deliverables.includes("Table"));
+    await h.command("--mode mixed Compare parsers");
     await h.command("mode data"); assert.equal(h.state().mission!.mode, "data");
+    h.ctx.agent = { kind: "sub", id: "child-command", parentId: "session-test" };
+    await h.command("mode web"); await h.command("cancel");
+    assert.equal(h.state().mission!.mode, "data"); assert.equal(h.state().mission!.phase, "active");
   } finally { h.cleanup(); }
 });
-test("operator consent immediately changes active tool gates, including exec downgrade and deny", async () => {
-  const h = mockHost(); try {
-    await h.command("--mode mixed --max-tools 20 Benchmark");
-    await plan(h);
-    const gate = (toolName: string, input: Record<string, unknown>) =>
-      h.emit("tool_call", { toolName, toolCallId: `${toolName}-${h.entries.length}`, input }) as { block?: boolean } | undefined;
-    assert.equal(gate("bash", { command: "bash autoresearch.sh" })?.block, true);
-    await h.command("allow harness");
-    assert.equal(gate("write", { path: "autoresearch.sh" }), undefined);
-    assert.equal(gate("bash", { command: "bash autoresearch.sh" }), undefined);
-    assert.equal(gate("bash", { command: "echo arbitrary" })?.block, true);
-    assert.equal(gate("eval", { code: "1+1" })?.block, true);
-    await h.command("allow exec");
-    assert.equal(gate("bash", { command: "echo arbitrary" }), undefined);
-    assert.equal(gate("eval", { code: "1+1" }), undefined);
-    await h.command("allow harness");
-    assert.equal(gate("eval", { code: "1+1" })?.block, true);
-    assert.equal(gate("bash", { command: "bash autoresearch.sh" }), undefined);
-    assert.equal(gate("write", { path: "product.ts" })?.block, true);
-    await h.command("deny");
-    assert.equal(gate("write", { path: "autoresearch.sh" })?.block, true);
-    assert.equal(gate("bash", { command: "bash autoresearch.sh" })?.block, true);
-    assert.equal(gate("eval", { code: "1+1" })?.block, true);
-    assert.equal(gate("read", { path: "source.md" }), undefined);
-    assert.equal(h.prompts.length, 1); assert.equal(h.state().mission!.phase, "active");
-  } finally { h.cleanup(); }
-});
-test("consent is not granted when persistence fails or a subagent invokes the command", async () => {
-  const h = mockHost(); try {
-    await h.command("--mode data Benchmark");
-    const before = h.state().mission!;
-    h.ctx.agent = { kind: "sub", id: "child-consent", parentId: "session-test" };
-    await h.command("allow exec"); assert.deepEqual(h.state().mission, before);
-    h.ctx.agent = { kind: "main", id: "session-test" }; h.failPersist();
-    await h.command("allow harness"); assert.deepEqual(h.state().mission, before);
-    assert.equal((h.emit("tool_call", { toolName: "bash", toolCallId: "still-denied", input: { command: "bash autoresearch.sh" } }) as { block: boolean }).block, true);
-  } finally { h.cleanup(); }
-});
-test("execution stays off until a start flag or the allow command turns it on; the user is told how, not asked", async () => {
-  const gate = (h: MockHost, command: string) =>
-    (h.emit("tool_call", { toolName: "bash", toolCallId: `bash-${h.entries.length}`, input: { command } }) as { block?: boolean } | undefined)?.block;
-  const told = (h: MockHost) => h.notifications.some(n => /\/deep-research allow harness/.test(n.message));
-  const h = mockHost(); try {
-    await h.command("--mode mixed Benchmark");
-    const m = h.state().mission!;
-    assert.equal(m.allowExec || m.allowHarness, false); assert.equal(told(h), true);
-    assert.match(h.prompts[0]!.content, /Execution is disabled/);
-    await plan(h);
-    assert.equal(gate(h, "bash autoresearch.sh"), true);
-    await h.command("pause"); await h.command("allow harness"); await h.command("resume");
-    assert.equal(h.state().mission!.allowHarness, true); assert.doesNotMatch(h.prompts[1]!.content, /Execution is disabled/);
-    await plan(h);
-    assert.equal(gate(h, "bash autoresearch.sh"), undefined); assert.equal(gate(h, "echo arbitrary"), true);
-  } finally { h.cleanup(); }
-  for (const args of ["--mode web Inspect sources", "--mode data --harness Benchmark", "--mode mixed --allow-exec Benchmark"]) {
-    const flagged = mockHost(); try {
-      await flagged.command(args);
-      assert.equal(told(flagged), false, args); assert.doesNotMatch(flagged.prompts[0]!.content, /Execution is disabled/, args);
-    } finally { flagged.cleanup(); }
+test("a mission only reads in every mode: commands and writes stay blocked, and nothing announces or grants execution", async () => {
+  for (const mode of ["web", "data", "mixed"]) {
+    const h = mockHost(); try {
+      await h.command(`--mode ${mode} --max-tools 20 Benchmark the parsers`);
+      assert.equal(h.notifications.length, 0, mode);
+      await plan(h);
+      const gate = (toolName: string, input: Record<string, unknown>) =>
+        h.emit("tool_call", { toolName, toolCallId: `${toolName}-${h.entries.length}`, input }) as { block?: boolean; reason?: string } | undefined;
+      const writes: [string, Record<string, unknown>][] = [["bash", { command: "bash autoresearch.sh" }], ["eval", { code: "1+1" }], ["write", { path: "autoresearch.sh" }], ["edit", { path: "src/app.ts" }]];
+      for (const [toolName, input] of writes) assert.match(gate(toolName, input)!.reason!, /A mission only reads/, `${mode} ${toolName}`);
+      assert.equal(gate("read", { path: "source.md" }), undefined, mode);
+      for (const removed of ["allow exec", "allow harness", "deny", "runs"]) {
+        await h.command(removed);
+        assert.match(h.notifications.at(-1)!.message, /was removed in 0\.8\.0/, removed);
+      }
+      assert.equal(gate("bash", { command: "echo arbitrary" })?.block, true, mode);
+      assert.equal(h.prompts.length, 1); assert.equal(h.state().intake, undefined); assert.equal(h.state().mission!.phase, "active");
+    } finally { h.cleanup(); }
   }
 });
 test("public delegation kinds pass outside data mode; code delegation and data missions block them", async () => {
@@ -542,6 +474,8 @@ test("saving the plan unlocks acquisition without a notification; reading a skil
     const quiet = h.notifications.length;
     const protocol = { toolName: "read", toolCallId: "protocol", input: { path: "skill://deep-research/mission.md" } };
     assert.equal(h.emit("tool_call", protocol), undefined);
+    // A read that also names a source is an acquisition like any other.
+    assert.match(JSON.stringify(h.emit("tool_call", { toolName: "read", toolCallId: "smuggled", input: { path: "skill://deep-research/mission.md;notes.md" } })), /plan required/);
     h.emit("tool_result", { ...protocol, content: [{ type: "text", text: "Mission protocol" }], isError: false });
     const before = h.state().mission!;
     assert.equal(before.pass.toolCalls.length, 0); assert.equal(before.receipts.length, 0); assert.equal(before.pass.deadlineAt, undefined);

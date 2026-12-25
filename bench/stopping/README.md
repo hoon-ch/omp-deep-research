@@ -22,13 +22,13 @@ shasum -a 256 -c bench/stopping/FROZEN.sha256
 BENCH_LABEL=my-unique-stopping-run bash bench/stopping/autoresearch.sh
 ```
 
-하네스는 type-check와 기존 테스트를 수행하고 전체 10개 case를 기본 2회씩 실행합니다. 선택적인 smoke:
+하네스는 type-check와 기존 테스트를 수행하고 case를 기본 2회씩 실행합니다. 0.8.0에서 `--critic`이 없어져 C09(mandatory-critic)는 시작할 수 없으므로 runner가 건너뛰고 그 사실을 stderr에 알립니다. 고정 입력은 그대로 두었으며, 10개 case 전체 비교는 0.7.1 이하에서만 재현됩니다. 9개 case 실행은 저장된 집계와 비교할 수 없습니다. 선택적인 smoke:
 
 ```sh
-node --no-warnings --experimental-strip-types bench/stopping/run.ts --label my-unique-stopping-smoke --cases C01,C09,C10 --reps 1 --concurrency 3
+node --no-warnings --experimental-strip-types bench/stopping/run.ts --label my-unique-stopping-smoke --cases C01,C08,C10 --reps 1 --concurrency 3
 ```
 
-기본 연구 모델은 `openai-codex/gpt-6.1-sol` / thinking `high`입니다. `BENCH_MODEL` 또는 `--model`로 바꿀 수 있지만 비교 중에는 고정해야 합니다. 이 디렉터리의 `omp-overlay.yml`은 long-term memory와 model fallback을 끄고 critic role `review_worker`를 `alibaba-token-plan/qwen3.8-flash:medium`으로 고정합니다. 모델·역할이 달라지면 새 baseline이 필요합니다. 인증 오류로 acquisition이 0이 된 실행을 개선으로 취급하지 마세요.
+기본 연구 모델은 `openai-codex/gpt-6.1-sol` / thinking `high`입니다. `BENCH_MODEL` 또는 `--model`로 바꿀 수 있지만 비교 중에는 고정해야 합니다. 이 디렉터리의 `omp-overlay.yml`은 long-term memory와 model fallback을 끕니다. 원래 실험은 critic role `review_worker`도 `alibaba-token-plan/qwen3.8-flash:medium`으로 고정했습니다. 모델·역할이 달라지면 새 baseline이 필요합니다. 인증 오류로 acquisition이 0이 된 실행을 개선으로 취급하지 마세요.
 
 label은 새 경로 안전 이름이어야 합니다. 이전 결과와 세션은 덮어쓰지 않습니다. 새 실행은 Git에서 제외한 `bench/stopping/results/live/<label>/`에 기록하며 기존 집계를 덮어쓰지 않습니다. 생성된 개별 JSON의 `sessionDir`가 가리키는 OS 임시 transcript가 남아 있을 때 재채점할 수 있습니다.
 

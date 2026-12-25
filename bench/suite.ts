@@ -6,7 +6,7 @@ import { CASES, COMMON_FLAGS, type BenchCase } from "./cases.ts";
 import { evaluate, type MissionResult } from "./evaluate.ts";
 import { MAIN_MODEL, MAIN_THINKING, runMission } from "./rpc.ts";
 
-/** Frozen segment 3: includes grounded-search provider usage; archived runs can be re-counted without token estimates. */
+/** Frozen segment 4: segment 3 (grounded-search provider usage; archived runs re-counted without token estimates) without the critic case removed in 0.8.0. */
 const REPS = Number(process.env.BENCH_REPS ?? 2);
 const CONCURRENCY = 5;
 const MISSION_TIMEOUT_MS = 16 * 60_000;
@@ -78,7 +78,7 @@ const caseIds = [...new Set(results.map(r => r.caseId))];
 const casesPassing = caseIds.filter(id => results.filter(r => r.caseId === id).every(r => r.pass));
 const gateViolations = results.filter(r => !Object.values(r.gates).every(Boolean)).length;
 const summary = {
-  stamp, segment: 3, benchmarkDigest, mainModel: `${MAIN_MODEL}:${MAIN_THINKING}`, reps: REPS, fullSuite, missions: results.length,
+  stamp, segment: 4, benchmarkDigest, mainModel: `${MAIN_MODEL}:${MAIN_THINKING}`, reps: REPS, fullSuite, missions: results.length,
   measurementOrigin: archive ? "recount_of_observed_provider_records" : "live_provider_records",
   ...(archive ? { sourceResults: resolve(archive) } : {}),
   metrics: {
@@ -108,7 +108,7 @@ const summary = {
   perCase: Object.fromEntries(caseIds.map(id => {
     const rs = results.filter(r => r.caseId === id);
     return [id, rs.map(r => ({ rep: r.rep, pass: r.pass, tokens: r.main.total + r.children.total, mainTokens: r.main.total, childTokens: r.children.total,
-      scouts: r.ledger.scoutSpawns, critics: r.critics, toolCalls: r.main.toolCalls + r.children.toolCalls, ttvMs: r.timeToVerdictMs,
+      scouts: r.ledger.scoutSpawns, toolCalls: r.main.toolCalls + r.children.toolCalls, ttvMs: r.timeToVerdictMs,
       disposition: r.verdict?.disposition ?? null, coverage: r.quality.coverage, answer: r.quality.answer,
       missing: [...r.quality.missingGroups.map(g => `group:${g}`), ...r.quality.missingFacts.map(f => `fact:${f}`), ...r.quality.forbiddenHits.map(f => `forbidden:${f}`)],
       gates: Object.entries(r.gates).filter(([, ok]) => !ok).map(([k]) => k), infra: r.infraErrors.length }))];

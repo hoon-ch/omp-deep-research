@@ -12,7 +12,7 @@ const LEDGER = "io.github.hoon-ch.omp-deep-research.event.v1";
 type Rec = Record<string, any>;
 const dir = process.argv[2];
 if (!dir) throw new Error("usage: selftest.ts <results dir>");
-const recorded = readdirSync(dir).filter(f => /^[A-J]-.+-\d+\.json$/.test(f)).map(f => JSON.parse(readFileSync(join(dir, f), "utf8")) as MissionResult & { sessionDir: string });
+const recorded = readdirSync(dir).filter(f => /^[A-I]-.+-\d+\.json$/.test(f)).map(f => JSON.parse(readFileSync(join(dir, f), "utf8")) as MissionResult & { sessionDir: string });
 
 function mutate(caseId: string, edit: (entries: Rec[], sessionDir: string) => Rec[]): MissionResult {
   const base = recorded.find(r => r.caseId === caseId && r.pass);
@@ -31,7 +31,7 @@ const verdictOf = (es: Rec[]) => es.find(e => ledger(e, "verdict_issued"))!.data
 const missionId = (es: Rec[]) => es.find(e => ledger(e, "mission_created"))!.data.missionId;
 
 const checks: [string, () => boolean][] = [
-  ["unmutated J-critic still passes", () => mutate("J-critic", es => es).pass],
+  ["unmutated E-repo still passes", () => mutate("E-repo", es => es).pass],
   ["grounded-search provider usage → counted once with reported total", () => {
     const before = mutate("A-simple", es => es);
     const after = mutate("A-simple", es => [...es, { type: "message", message: { role: "toolResult", toolName: "web_search",
@@ -39,9 +39,6 @@ const checks: [string, () => boolean][] = [
     return after.main.total - before.main.total === 4120 && after.main.calls - before.main.calls === 1
       && after.main.input - before.main.input === 1154 && after.main.output - before.main.output === 1182;
   }],
-  ["critic bypass → criticHonored fails", () => { const r = mutate("J-critic", es => {
-    const out = es.filter(e => !ledger(e, "critic_recorded")); delete verdictOf(out).criticId; return out; });
-    return !r.gates.criticHonored && !r.pass; }],
   ["scout report recorded as evidence → noScoutEvidence fails", () => { const r = mutate("E-repo", es => {
     es.find(e => ledger(e, "evidence_added"))!.data.data.evidence.locator = "agent://ApiScout"; return es; });
     return !r.gates.noScoutEvidence && !r.pass; }],

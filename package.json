@@ -1,7 +1,7 @@
 {
   "name": "omp-deep-research",
   "version": "0.7.1",
-  "description": "Evidence-driven web/data/mixed research missions for Oh My Pi, inspired by Gajae Code autoresearch.",
+  "description": "Source-grounded research for Oh My Pi: a research skill for plain-language requests and optional audited web/data/mixed missions, inspired by Gajae Code autoresearch.",
   "type": "module",
   "license": "MIT",
   "author": "hoon-ch",
@@ -27,7 +27,6 @@
   "files": [
     "index.ts",
     "src/",
-    "agents/",
     "skills/",
     "README.md",
     "LICENSE",

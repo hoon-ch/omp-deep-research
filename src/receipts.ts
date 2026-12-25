@@ -1,17 +1,14 @@
 import { createHash } from "node:crypto";
 import { isAbsolute, resolve as resolvePath } from "node:path";
-import { CRITIC_INSTRUCTIONS } from "./briefs.ts";
-import type { ModelIdentity, ToolResult } from "./host.ts";
-import type { CriticReview, Receipt, ReceiptFile, TaskAgent } from "./types.ts";
-import { hash, isRecord, parseHarnessOutput, ResearchError, urlFetchTarget } from "./validation.ts";
+import type { ToolResult } from "./host.ts";
+import type { Receipt, ReceiptFile, TaskAgent } from "./types.ts";
+import { hash, isRecord, ResearchError, urlFetchTarget } from "./validation.ts";
 
 const PREVIEW_CHARS = 2400;
 /** Tools whose results return local file content; only these can substantiate file evidence. */
 export const LOCAL_CONTENT_TOOLS: Record<string, true> = { read: true, grep: true, ast_grep: true };
 /** Tools whose results list local paths; with content tools, they can substantiate listing (existence) evidence. */
 export const LOCAL_LISTING_TOOLS: Record<string, true> = { glob: true, find: true };
-/** Tools whose results are an executed command's own output; only these can be logged as runs. */
-export const EXECUTION_TOOLS: Record<string, true> = { bash: true, eval: true };
 /** URLs, `www.` hosts and internal URIs (`agent://`, `local://`, `skill://`, …) are not local files. */
 const NOT_LOCAL = /^(?:[a-z][a-z0-9+.-]*:\/\/|www\.)/i;
 /** Merged 1-based spans of the line numbers a result showed: `[1,2,3,7]` → `[[1,3],[7,7]]`. */
@@ -132,125 +129,27 @@ export function locatorRefs(locator: string, cwd: string): LocatorRef[] {
     return { file: isAbsolute(spec) ? spec : resolvePath(cwd, spec), ...(ranges.length ? { ranges } : {}) };
   });
 }
-/** Top-level JSON objects embedded in free text (fences, prose). Attempts are bounded: prose quotes can unbalance a scan. */
-function jsonObjects(text: string): Record<string, unknown>[] {
-  const found: Record<string, unknown>[] = [];
-  for (let start = text.indexOf("{"), attempts = 0; start !== -1 && attempts < 200; attempts++) {
-    let depth = 0; let quoted = false; let end = -1;
-    for (let i = start; i < text.length && end === -1; i++) {
-      const c = text[i];
-      if (quoted) { if (c === "\\") i++; else if (c === "\"") quoted = false; }
-      else if (c === "\"") quoted = true;
-      else if (c === "{") depth++;
-      else if (c === "}" && --depth === 0) end = i;
-    }
-    let value: unknown;
-    try { value = end === -1 ? undefined : JSON.parse(text.slice(start, end + 1)); } catch { value = undefined; }
-    if (isRecord(value)) found.push(value);
-    start = text.indexOf("{", isRecord(value) ? end + 1 : start + 1);
+/** Agents a `task` call spawned: `details.progress[]` (async spawns) and `details.results[]` (blocking results) carry each agent's `id`. */
+function taskAgents(d: Record<string, unknown>): TaskAgent[] {
+  const ids = new Set<string>();
+  for (const rows of [d.progress, d.results]) {
+    if (!Array.isArray(rows)) continue;
+    for (const row of rows) if (isRecord(row) && typeof row.id === "string") ids.add(row.id);
   }
-  return found;
+  return [...ids].map(id => ({ id }));
 }
-/** A critic answer in the brief's output schema, including the digest of the snapshot it reviewed. */
-function criticReview(value: unknown): CriticReview | undefined {
-  if (typeof value === "string") {
-    if (!value.includes("evidenceDigest")) return undefined;
-    for (const object of jsonObjects(value)) { const review = criticReview(object); if (review) return review; }
-    return undefined;
-  }
-  if (!isRecord(value)) return undefined;
-  const { assessment, summary, concerns, evidenceIds, evidenceDigest } = value;
-  // Evidence IDs are bounded by the mission's exact evidence set in engine.ts, not the unrelated concerns limit.
-  if (!Array.isArray(concerns) || concerns.length > 100 || !concerns.every(x => typeof x === "string")
-    || !Array.isArray(evidenceIds) || !evidenceIds.every(x => typeof x === "string")
-    || (assessment !== "pass" && assessment !== "revise") || typeof summary !== "string" || !summary.trim()
-    || typeof evidenceDigest !== "string" || !/^[0-9a-f]{64}$/.test(evidenceDigest)) return undefined;
-  return { assessment, summary: summary.trim().slice(0, 12_000), concerns: concerns.map(c => c.slice(0, 12_000)),
-    evidenceIds, evidenceDigest };
-}
-/**
- * Identity of handed material: key order and whitespace do not matter. Versioned review packets bind every value,
- * including top-level notes. Unversioned legacy snapshots keep their historical notes exception when replayed.
- */
-export function snapshotHash(snapshot: Record<string, unknown>): string {
-  return hash(snapshot.packet === undefined ? { ...snapshot, notes: undefined } : snapshot);
-}
-const CRITIC_TEXT = CRITIC_INSTRUCTIONS.replace(/\s+/g, " ").trim();
-/**
- * What a task item's own text and the shared `context` handed its agent: stable hashes of every embedded critic
- * snapshot (an object with `evidenceDigest` and `evidence`), and whether the complete critic instructions appear
- * verbatim (whitespace-insensitive), as prose or as a JSON string value. Text added around them is not detected.
- */
-function criticAssignment(texts: unknown[]): Pick<TaskAgent, "briefs" | "instructed"> {
-  const briefs = new Set<string>(); let instructed = false;
-  const visit = (value: unknown): void => {
-    if (typeof value === "string") { instructed ||= value.replace(/\s+/g, " ").includes(CRITIC_TEXT); return; }
-    if (Array.isArray(value)) { value.forEach(visit); return; }
-    if (!isRecord(value)) return;
-    if (typeof value.evidenceDigest === "string" && Array.isArray(value.evidence)) briefs.add(snapshotHash(value));
-    Object.values(value).forEach(visit);
-  };
-  for (const text of texts) {
-    if (typeof text !== "string" || !/evidenceDigest|read-only critic/.test(text)) continue;
-    visit(text); jsonObjects(text).forEach(visit);
-  }
-  return { ...(briefs.size ? { briefs: [...briefs] } : {}), ...(instructed ? { instructed: true as const } : {}) };
-}
-/** Task item `model` pin: a single selector (or one-element list) resolved by the host. Fallback lists prove nothing about which model ran. */
-function pinnedModel(item: unknown, resolve: (spec: string) => ModelIdentity | undefined): string | undefined {
-  if (!isRecord(item)) return undefined;
-  const pin = Array.isArray(item.model) && item.model.length === 1 ? item.model[0] : item.model;
-  const model = typeof pin === "string" ? resolve(pin) : undefined;
-  return model && `${model.provider}/${model.id}`;
-}
-/**
- * One record per spawned agent. Task `details.progress[]` (async spawns) and `details.results[]` (blocking results) carry
- * the agent `id` and the `index` of its task item, so each agent is tied to its own pin, what its own assignment (with
- * the shared `context`) handed it, its reported `resolvedModel` (`provider/id[:thinking]`) and its structured output —
- * never to another item's in the same batch.
- */
-function taskAgents(input: Record<string, unknown>, d: Record<string, unknown>, resolve: (spec: string) => ModelIdentity | undefined): TaskAgent[] {
-  const items: unknown[] = Array.isArray(input.tasks) ? input.tasks : [input];
-  const rows = [d.progress, d.results].flatMap(v => Array.isArray(v) ? v.filter(isRecord) : []);
-  const agents = new Map<string, TaskAgent>();
-  for (const row of rows) {
-    if (typeof row.id !== "string") continue;
-    const agent = agents.get(row.id) ?? { id: row.id };
-    const item = items[typeof row.index === "number" ? row.index : items.length === 1 ? 0 : -1];
-    const requested = pinnedModel(item, resolve);
-    if (requested) agent.requestedModel = requested;
-    // OMP 18.8.2+ has no per-item model: a role-backed agent definition (`model: "@review_worker"`) selects it.
-    const role = typeof row.modelRole === "string" && row.modelRole ? resolve(`@${row.modelRole}`) : undefined;
-    if (role) agent.roleModel = `${role.provider}/${role.id}`;
-    if (isRecord(item)) Object.assign(agent, criticAssignment([input.context, ...Object.values(item)]));
-    if (typeof row.resolvedModel === "string") {
-      if (row.resolvedModelIsFallback) agent.fallback = true;
-      else agent.resolvedModel = row.resolvedModel.replace(/:[^/:]*$/, "");
-    }
-    const review = criticReview(row.structuredOutput) ?? criticReview(row.output);
-    if (review) agent.review = review;
-    agents.set(row.id, agent);
-  }
-  return [...agents.values()];
-}
-export function buildReceipt(event: ToolResult, resolve: (spec: string) => ModelIdentity | undefined, cwd: string, at = new Date().toISOString()): Receipt {
+export function buildReceipt(event: ToolResult, cwd: string, at = new Date().toISOString()): Receipt {
   const output = event.content.filter(c => c.type === "text").map(c => c.text ?? "").join("\n");
-  const parsed = parseHarnessOutput(output);
   const d = isRecord(event.details) ? event.details : {};
   const links = [...new Set(output.match(/https?:\/\/[^\s<>"'\])]+/g) ?? [])].slice(0, 40);
   const extra: Partial<Receipt> = {};
   if (event.toolName === "read") {
     const path = typeof event.input.path === "string" ? urlFetchTarget(event.input.path.trim()) : undefined;
     extra.opened = [...new Set([path, d.url, d.finalUrl].filter((v): v is string => typeof v === "string" && !!v.trim()).map(v => v.trim()))];
-    // Line-numbered reads keep the raw text in `displayContent`.
-    const raw = isRecord(d.displayContent) && typeof d.displayContent.text === "string" ? d.displayContent.text : undefined;
-    const review = criticReview(raw) ?? criticReview(output);
-    if (review) extra.review = review;
   }
   if (Object.hasOwn(LOCAL_CONTENT_TOOLS, event.toolName)) extra.files = event.toolName === "read" ? readFiles(event.input, d) : matchedFiles(d, cwd);
   if (Object.hasOwn(LOCAL_LISTING_TOOLS, event.toolName)) extra.listed = listedPaths(event.toolName, d, cwd);
-  if (event.toolName === "task") extra.agents = taskAgents(event.input, d, resolve);
+  if (event.toolName === "task") extra.agents = taskAgents(d);
   return { id: event.toolCallId, tool: event.toolName, at, inputHash: hash(event.input),
-    outputHash: createHash("sha256").update(output).digest("hex"), preview: output.slice(0, PREVIEW_CHARS), isError: event.isError,
-    metrics: parsed.metrics, ...(parsed.error ? { metricError: parsed.error } : {}), asi: parsed.asi, links, ...extra };
+    outputHash: createHash("sha256").update(output).digest("hex"), preview: output.slice(0, PREVIEW_CHARS), isError: event.isError, links, ...extra };
 }

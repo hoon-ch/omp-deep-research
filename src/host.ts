@@ -21,7 +21,6 @@ export interface HostContext {
     notify(message: string, kind: "info" | "warning" | "error"): void;
     setStatus(key: string, value: string | undefined): void;
   };
-  models: { resolve(spec: string): ModelIdentity | undefined };
   hasPendingMessages(): boolean;
   abort(): void;
 }
@@ -40,7 +39,7 @@ export interface Events {
 export interface Schema { optional(): Schema; }
 export interface SchemaBuilder {
   object(shape: Record<string, Schema>): Schema;
-  string(): Schema; number(): Schema; boolean(): Schema;
+  string(): Schema; number(): Schema;
   enum(values: readonly string[]): Schema; array(schema: Schema): Schema;
 }
 export interface ToolDefinition {

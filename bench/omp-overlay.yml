@@ -4,7 +4,6 @@
 modelRoles:
   default: openai-codex/gpt-6.1-sol:high
   smol: alibaba-token-plan/qwen3.8-flash:medium
-  review_worker: anthropic/claude-sonnet-5-5:medium
   web: google-antigravity/gemini-3.8-flash
 task:
   agentModelOverrides:
