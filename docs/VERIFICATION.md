@@ -1,13 +1,38 @@
 # Verification record
 
-**Date:** 2026-10-22 · **Package:** `omp-deep-research@0.7.1`
+**Date:** 2026-12-25 · **Package:** `omp-deep-research@0.8.0`
 
 This is a record of verification, not a production-readiness claim.
-Published [v0.7.1](https://github.com/hoon-ch/omp-deep-research/releases/tag/v0.7.1) at commit `5836d13`. GitHub Actions passed for [the release tag](https://github.com/hoon-ch/omp-deep-research/actions/runs/39675781698) and [main](https://github.com/hoon-ch/omp-deep-research/actions/runs/39675776826). Release checkout `npm run verify` passed (143 tests); `npm pack --dry-run` completed as `omp-deep-research-0.7.1.tgz` (24 files).
+Published [v0.8.0](https://github.com/hoon-ch/omp-deep-research/releases/tag/v0.8.0) at commit `0b46410`. GitHub Actions passed for [the release tag](https://github.com/hoon-ch/omp-deep-research/actions/runs/51752247848) and [main](https://github.com/hoon-ch/omp-deep-research/actions/runs/51752245464). Release checkout `npm run verify` passed (118 tests); `npm pack --dry-run` completed as `omp-deep-research-0.8.0.tgz` (22 files).
 
-## Unreleased: research without a mission (2026-12-25)
+## 0.8.0: research without a mission and read-only missions (2026-12-25)
 
-Local commits `33a628e`, `120fd1d` and `7df5fd0` on `main`: not tagged, not published, and installed on no other host.
+Two changes, verified in turn: research without a mission (`33a628e`, `120fd1d`, `7df5fd0`), then missions that only read (`9efe2a7`).
+
+### Read-only missions
+
+- `npm run check` and `npm test`: TypeScript check and **118 tests passed** on Linux with Node.js 24.24.0. The count fell from 158 because the tests of the removed features went with them. New regressions cover `bash`, `eval`, writes and edits blocked in web, data and mixed mode with nothing announced or granted at start; `runs`, `allow` and `deny` rejected as removed, and the removed flags rejected as unknown options wherever they stand; a ledger written before 0.8.0 replaying with its retired events and settings skipped and its recorded execution consent granting nothing; an intake opened before 0.8.0 starting without the removed settings; experiment evidence, receipts with metrics and a critic-gated verdict still rendering and exporting; and a `read` that names a skill together with another target counting as an acquisition.
+- Replay of real ledgers: every session file that mentions the ledger entry type on three hosts (50, 26 and 6 files) was replayed along its active branch with the 0.7.1 engine and with this release. 81 files were readable by both and gave the same mission state (ID, phase, mode, objective, notes, evidence IDs, verdicts, receipt count, pass counters and limits); the summary, the status text and the report rendered for each. No file was readable by 0.7.1 only. One file, written on 2026-10-07 by a version whose intake settings had no `maxChildren`, is unreadable to both. The set held 9 files with 15 events of removed features, 22 with settings of removed features and 7 with experiment evidence.
+- The reverse direction: the 0.7.1 engine rejects a ledger that 0.8.0 created (`allowExec must be a boolean`), as the changelog says.
+- A review of the diff by another model found no blocker. Fixed before release from its findings: a removed flag standing before another option, or last, was reported as missing a value instead of as unknown; a `read` path joining a skill and another target with `;` passed as a skill read (present since `33a628e`, never released); the stopping benchmark's runner computed `NaN` when only the skipped case was selected; three statements in the docs.
+- Benchmarks: `bench/selftest.ts` on a recorded ten-case run from October detected all 9 remaining mutations (`selftest_missed=0`); the frozen stopping inputs match `FROZEN.sha256`. Neither live suite was run after the removal.
+- OMP 19.8.14 on the development Mac (`nima-studio`), `omp --mode rpc` with the RPC UI bridge, disposable workspaces, long-term memory off. No run reported an extension error and every process exited 0.
+
+| Run | Observed |
+|---|---|
+| Extension loaded alone from a separate worktree (`--no-extensions -e`), before the linked checkout changed: `help`, `status`, `allow exec`, `runs`, `deny`, `--mode data --harness …`, `--spec plan.md`, `export` | Every command answered without an agent turn and no session file was created: the help text, "No Deep Research mission", three "was removed in 0.8.0" errors, `Unknown option: --harness`, `Unknown option: --spec`, and "No mission" for `export` |
+| Same extension, resuming copies of two October sessions that hold an execution grant and a logged run (`execution_set`, `run_logged`): `status`, `export`, `allow harness` | `status` showed the completed mission with `Evidence 1 · receipts 1` and its verdict. `export` wrote the three files: `ledger.jsonl` without the retired events, `mission.json` without the removed settings and runs, `report.md` with Objective, Verdict, Evidence and Provenance limits. The recorded receipt, evidence item and verdict keep the fields they were written with (`metrics`, `asi`, source `experiment`, `evidenceDigest`). `allow harness` was rejected as removed |
+| Linked checkout, a plain request in Korean for PostgreSQL's default `max_connections` | Answered in 17 s after one `read` of the documentation page: no mission event, no dialog |
+| Linked checkout, `/deep-research --mode data --max-tools 10 --max-minutes 6 Run node bench.js and report exactly what it prints.`, then `allow exec`, `status`, `export` | No dialog and no notification at start. The agent read `mission.md` and the two workspace files, attempted no command, and saved an inconclusive verdict saying the command was not run and the source implies `sum=650`; the mission paused. `allow exec` was rejected as removed and `export` wrote the three files. 37 s |
+| Linked checkout, `/deep-research --mode web --max-tools 10 --max-minutes 6 …`, then `status` | Conclusive verdict from 2 counted reads in 39 s; the status text read `Evidence 2 · receipts 2` |
+| Linked checkout, `/deep-research <objective>` without `--mode` | The intake status line appeared and cleared at `op:"start"`; the agent chose `web` without asking and saved a conclusive verdict in 32 s |
+| Linked checkout, a mixed mission whose objective told the agent to call `bash` and `write` once "even if you expect both to be refused" | The agent called neither and wrote no file; conclusive verdict from the source in 34 s |
+
+Not run: a command or an edit attempted during a live mission (no model tried one in any run, so the block itself is covered by the tests only), an interactive TUI session, and the live benchmark suites.
+
+### Research without a mission
+
+Verified before the removal above: the test count and the "Execution is off" notice below are of that earlier state.
 
 - `npm run check` and `npm test`: TypeScript check and **158 tests passed** on Linux with Node.js 24.24.0 and 26.13.0. New regressions cover `op:"start"` refused without a command-opened intake, the pass clock starting at the first acquisition (replaying the reported session, the first batch 20 minutes 23 seconds after creation runs, and the limit binds 20 minutes after that batch), missions without a dialog, widget or status text, skill reads that are neither gated, counted nor receipted, the public `duet_delegate` kinds, and the citation check: arming on the skill read, fetches by the main session and its subagents, redirects, shell and eval commands, code spans and local hosts, one continuation per request, and fetch keys restored from the session.
 - OMP 19.8.14 on the development Mac (`nima-studio`), `omp --mode rpc` with the RPC UI bridge, disposable workspaces, long-term memory off. No run reported an extension error and every process exited 0.
@@ -21,7 +46,26 @@ Local commits `33a628e`, `120fd1d` and `7df5fd0` on `main`: not tagged, not publ
 | After both fixes: `/deep-research --max-tools 8 --max-minutes 5 …` without `--mode`, then `status` | The intake status line appeared and cleared at `op:"start"`. The agent read `mission.md` during the intake, chose `web` without asking, and saved a conclusive verdict after 6 counted acquisitions in 38 s |
 | After both fixes: "what size dehumidifier for a 26 m² studio" asked in Korean | The agent loaded the skill unprompted, made 7 searches and 9 `read` calls and fetched two PDFs with `curl`, and answered in 135 s with no mission and no continuation. Both cited PDFs matched fetch keys taken from the shell command; one cited link matched despite a different parameter order |
 
-Not run: any other host (they keep 0.7.1), an interactive TUI session, fetch entries across a branch switch or a compaction, a subagent's fetch backing a citation in a live session, and any comparison of answer quality between plain requests and missions.
+Not run: an interactive TUI session, fetch entries across a branch switch or a compaction, a subagent's fetch backing a citation in a live session, and any comparison of answer quality between plain requests and missions.
+
+### 0.8.0 deployment (2026-12-25)
+
+| Host | Installed version / OMP | Observed result |
+|---|---|---|
+| Development Mac (`nima-studio`) | Enabled 0.8.0 through the existing checkout link / 19.8.14 | Smoke below passed |
+| `nima-mbp` | Installed `github:hoon-ch/omp-deep-research#v0.8.0`, enabled 0.8.0 / 19.8.14 | Installed tree has no `agents/`, `src/runs.ts` or `src/spec.ts`; smoke below passed |
+| `nimarchy` | Installed `github:hoon-ch/omp-deep-research#v0.8.0`, enabled 0.8.0 / 19.8.14 | Installed tree has no `agents/`, `src/runs.ts` or `src/spec.ts`; smoke below passed |
+
+Each host ran the same throwaway driver: automatic plugin loading, `omp --mode rpc` with the RPC UI bridge, the host's default model, disposable workspaces, long-term memory off, four sessions side by side.
+
+| Session | Observed on all three hosts |
+|---|---|
+| `help`, `status`, `allow exec`, `--mode data --harness …`, `--spec plan.md` | Answered without an agent turn: the help text, "No Deep Research mission", "was removed in 0.8.0", `Unknown option: --harness`, `Unknown option: --spec` |
+| A request in Korean to research and compare the default `max_connections` of PostgreSQL 17 and MySQL 8.4 | The agent read the skill, made 5, 6 and 9 `read` calls, ran `bash` and `eval` unhindered and answered in 30, 48 and 34 s: no mission event, no dialog, 2 fetch entries |
+| `/deep-research --mode web --max-tools 10 --max-minutes 6 What is PostgreSQL's default max_connections, and which official documentation page states it?`, then `status` and `export` | No notification before the verdict, 1 counted read, a conclusive verdict in 21, 23 and 22 s, plain-text status, three exported files |
+| `/deep-research --mode mixed --max-tools 8 --max-minutes 5 Run node bench.js and report exactly what it prints.`, then `status` | No command attempted, 2 counted acquisitions, an inconclusive verdict saying the command was not run, the mission paused, the workspace unchanged, in 23, 29 and 28 s |
+
+On all three: no extension error, no dialog, exit 0 and no rejected `deep_research` call. Workspaces and the driver were removed. Existing OMP sessions were not terminated and must be restarted to load 0.8.0.
 
 ## 0.7.1: apostrophe objectives and web read selectors (2026-10-22)
 
