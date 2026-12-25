@@ -11,18 +11,19 @@ export const FETCHED_ENTRY = "io.github.hoon-ch.omp-deep-research.fetched.v1";
 export const SKILL_PATH = /^skill:\/\/(?:[^/]+\/)?deep-research(?:[/:]|$)/;
 const URL_TEXT = /https?:\/\/[^\s<>"'`[\]]+/gi;
 const ABSOLUTE_URL = /^https?:\/\/\S+$/i;
-/** Prose and Markdown end a URL with punctuation, or with a closing bracket that has no opening one inside the URL. */
+/**
+ * Prose and Markdown end a URL at the first closing bracket with no opening one before it inside the URL, whatever
+ * follows it (`[text](url)(note)`), and otherwise with punctuation.
+ */
 function trim(raw: string): string {
-  let url = raw;
-  for (;;) {
-    const bare = url.replace(/[.,;:!?*_~|]+$/, "");
-    const closer = bare.at(-1);
-    const opener = closer === ")" ? "(" : closer === "}" ? "{" : undefined;
-    // Splitting on a character yields one more piece than its occurrences, so fewer pieces means fewer occurrences.
-    const next = closer !== undefined && opener !== undefined && bare.split(opener).length < bare.split(closer).length ? bare.slice(0, -1) : bare;
-    if (next === url) return url;
-    url = next;
+  let depth = 0;
+  let end = 0;
+  for (; end < raw.length; end++) {
+    const c = raw[end];
+    if (c === "(" || c === "{") depth++;
+    else if ((c === ")" || c === "}") && depth-- === 0) break;
   }
+  return raw.slice(0, end).replace(/[.,;:!?*_~|]+$/, "");
 }
 /** Every HTTP(S) URL written in free text: a command, code, prose or Markdown. */
 export function urlsIn(text: string): string[] {

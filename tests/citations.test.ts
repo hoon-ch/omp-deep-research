@@ -15,6 +15,8 @@ test("URLs are cut out of prose and Markdown without the punctuation or brackets
   assert.deepEqual(urlsIn("See [the guide](https://example.org/guide), (https://example.org/paren) and **https://example.org/bold**. "
     + "Wikipedia: https://en.wikipedia.org/wiki/Mercury_(planet). Table |https://example.org/cell| end; quoted \"https://example.org/quoted\"; twice https://example.org/guide."),
     ["https://example.org/guide", "https://example.org/paren", "https://example.org/bold", "https://en.wikipedia.org/wiki/Mercury_(planet)", "https://example.org/cell", "https://example.org/quoted"]);
+  assert.deepEqual(urlsIn("[경찰청 안내](https://example.go.kr/bbs?code=1007&sn=20220513)(경찰청, 2022), [행성](https://en.wikipedia.org/wiki/Mercury_(planet))(영문)."),
+    ["https://example.go.kr/bbs?code=1007&sn=20220513", "https://en.wikipedia.org/wiki/Mercury_(planet)"]);
 });
 test("a fetch is a URL argument, a URL in shell or eval code, or a redirect the host reports; a search query or a brief is not", () => {
   const keys = (toolName: string, input: Record<string, unknown>, details?: unknown) => fetchedUrls(toolName, input, details).map(urlKey);
