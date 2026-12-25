@@ -172,7 +172,7 @@ export default function deepResearch(pi: HostAPI): void {
   const pause = (ctx: HostContext, reason: string) => {
     const l = load(ctx);
     if (l.state?.mission?.phase === "active") {
-      persist(lifecycleEvent(l.state, "pause", undefined, reason)); refresh(ctx);
+      persist(lifecycleEvent(l.state, "pause", undefined, reason));
       output(ctx, `Research paused: ${reason.trim().replace(/\.*$/, ".")} Evidence is saved. /deep-research resume continues; /deep-research export writes report.md.`, "warning");
     }
   };
@@ -233,7 +233,6 @@ export default function deepResearch(pi: HostAPI): void {
     if (children && m.pass.children + children > m.maxChildren)
       return { block: true, reason: `Subagent budget: ${m.maxChildren - m.pass.children} of ${m.maxChildren} left this pass, ${children} requested. Spawn fewer scouts or explore yourself.` };
     persist(makeEvent(m.id, "tool_counted", { toolCallId: event.toolCallId, ...(children ? { children } : {}) }));
-    refresh(ctx);
   });
   pi.on("tool_result", (event: ToolResult, ctx) => {
     recordFetches(event, ctx);
@@ -247,7 +246,6 @@ export default function deepResearch(pi: HostAPI): void {
     // consuming --max-children. Without host-reported agents, a successful call keeps its charge.
     const unspawned = event.toolName === "task" && (event.isError || receipt.agents?.length) ? taskItemCount(event.input) - (receipt.agents?.length ?? 0) : 0;
     if (unspawned > 0) persist(makeEvent(m.id, "children_released", { toolCallId: event.toolCallId, children: unspawned }));
-    refresh(ctx);
   });
   pi.on("message_end", (event, ctx) => {
     if (event.message.role !== "assistant") return;
@@ -261,7 +259,7 @@ export default function deepResearch(pi: HostAPI): void {
     }
     flushChildUsage(ctx);
     const m = activeMission(ctx);
-    if (m) { persist(makeEvent(m.id, "usage_recorded", { source: "assistant", tokens, cost })); refresh(ctx); }
+    if (m) persist(makeEvent(m.id, "usage_recorded", { source: "assistant", tokens, cost }));
   });
 
   pi.on("agent_end", (event, ctx) => {
@@ -286,7 +284,6 @@ export default function deepResearch(pi: HostAPI): void {
     const stopId = `${event.session_id}:${m.pass.id}:${event.turn_id}`;
     if (m.pass.stopIds.includes(stopId)) return;
     persist(makeEvent(m.id, "continuation_requested", { stopId }));
-    refresh(ctx);
     const last = m.pass.continuations + 1 >= m.maxContinuations;
     return { continue: true, additionalContext: last
       ? "Final Deep Research continuation for this pass: read the durable mission and save a best-effort verdict NOW. Use inconclusive with caveats when evidence is insufficient. Do not launch new searches or experiments."
@@ -318,7 +315,7 @@ export default function deepResearch(pi: HostAPI): void {
           : raw.op === "read" && (raw.view === undefined || raw.view === "summary") && s.mission?.phase === "active" && s.mission.pass.toolCalls.length === 0
             ? { ...object(prepared.result), next: PLAN_GUIDANCE }
           : prepared.result;
-        refresh(ctx);
+        if (raw.op === "start") refresh(ctx);
         return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }], details: { result } };
       } catch (error) {
         return { content: [{ type: "text", text: messageOf(error) }], details: { error: messageOf(error) }, isError: true };
@@ -354,12 +351,12 @@ export default function deepResearch(pi: HostAPI): void {
         }
         if (command.op === "export") { const { directory } = exportReport(state(ctx), ctx.cwd); output(ctx, `Report written to ${directory}/report.md (also mission.json and ledger.jsonl).`); return; }
         if (command.op === "mode") {
-          persist(modeEvent(state(ctx), command.mode)); refresh(ctx);
+          persist(modeEvent(state(ctx), command.mode));
           output(ctx, `Mission mode set to ${command.mode}. Existing evidence is kept; new evidence and tools follow the new mode.`); return;
         }
         if (command.op === "allow" || command.op === "deny") {
           const permission = command.op === "allow" ? command.permission : "deny";
-          persist(executionEvent(state(ctx), permission)); refresh(ctx);
+          persist(executionEvent(state(ctx), permission));
           output(ctx, permission === "deny"
             ? "Execution permission revoked. Future active-research harness writes and bash/eval calls are blocked; already-running commands are not stopped."
             : permission === "harness"
