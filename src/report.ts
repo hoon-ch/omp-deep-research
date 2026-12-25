@@ -3,20 +3,20 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { Mission, ResearchState } from "./types.ts";
 import { current } from "./engine.ts";
-import { runTable, segmentReports } from "./runs.ts";
+import { segmentReports } from "./runs.ts";
 import { ResearchError } from "./validation.ts";
-export function minutesLeft(m: Mission, now = Date.now()): number { return Math.max(0, Math.ceil((Date.parse(m.pass.deadlineAt) - now) / 60_000)); }
-export function usageText(m: Mission): string {
-  return m.pass.tokens > 0
-    ? ` · ${m.pass.tokens}${m.maxTokens ? `/${m.maxTokens}` : ""} tok (scouts ${m.pass.childTokens})${m.maxCost ? ` · $${m.pass.cost.toFixed(2)}/$${m.maxCost}` : ""}` : "";
-}
 export function statusText(state: ResearchState, now = Date.now()): string {
   if (state.intake) return `Intake pending: ${state.intake.draft || "(no objective yet)"}. Answer the agent's questions, or /deep-research cancel.`;
   const m = state.mission;
   if (!m) return "No Deep Research mission. Start one with /deep-research <objective>.";
+  // The wall-clock starts at the pass's first acquisition; until then the whole allowance is left.
+  const clock = m.phase !== "active" ? "" : m.pass.deadlineAt === undefined ? ` · ${m.maxMinutes}m left (clock starts at the first source)`
+    : ` · ${Math.max(0, Math.ceil((Date.parse(m.pass.deadlineAt) - now) / 60_000))}m left`;
+  const usage = m.pass.tokens > 0
+    ? ` · ${m.pass.tokens}${m.maxTokens ? `/${m.maxTokens}` : ""} tok (scouts ${m.pass.childTokens})${m.maxCost ? ` · $${m.pass.cost.toFixed(2)}/$${m.maxCost}` : ""}` : "";
   const lines = [`Objective: ${m.objective}`, `Mode ${m.mode} · ${m.phase}${m.phase === "paused" && m.pauseReason ? ` (${m.pauseReason})` : ""}`,
     `Evidence ${m.evidence.length} · runs ${m.runs.length} · receipts ${m.receipts.length}`,
-    `This pass: ${m.pass.toolCalls.length}/${m.maxToolCalls} tools · ${m.pass.children}/${m.maxChildren} scouts · ${m.pass.continuations}/${m.maxContinuations} nudges${m.phase === "active" ? ` · ${minutesLeft(m, now)}m left` : ""}${usageText(m)}`];
+    `This pass: ${m.pass.toolCalls.length}/${m.maxToolCalls} tools · ${m.pass.children}/${m.maxChildren} scouts · ${m.pass.continuations}/${m.maxContinuations} nudges${clock}${usage}`];
   if (m.mode !== "web") lines.push(`Execution: ${m.allowExec ? "exec" : m.allowHarness ? "harness" : "research only"}`);
   if (m.criticModel) lines.push(`Critic: ${m.criticModel}`);
   const v = m.verdicts.at(-1);
@@ -26,14 +26,6 @@ export function statusText(state: ResearchState, now = Date.now()): string {
   return lines.join("\n");
 }
 function plain(s: string): string { return s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ""); }
-export function widgetLines(m: Mission | undefined): string[] | undefined {
-  if (!m || (m.phase !== "active" && m.phase !== "paused")) return undefined;
-  const showRuns = m.mode !== "web" && m.runs.length > 0;
-  if (m.phase === "paused") return [`Paused: ${m.pauseReason ?? "no reason recorded"}`, "/deep-research resume continues · /deep-research export writes report.md", ...(showRuns ? runTable(m, 6) : [])];
-  const lines = m.evidence.slice(-3).reverse().map(e => `${e.id} ${e.stance} · ${plain(e.title).replace(/[\t\r\n]/g, " ").slice(0, 70)}`);
-  if (showRuns) lines.push(...runTable(m, 5));
-  return lines.length ? lines : undefined;
-}
 /** Untrusted text becomes literal Markdown: every syntax character is backslash-escaped, so no HTML, images or links render. */
 function md(s: string): string { return plain(s).replace(/[\\`*_{}[\]()#+\-.!|<>~=:"']/g, "\\$&").replace(/\r?\n/g, "  \n"); }
 function cell(s: string): string { return md(s).replace(/ {2}\n/g, " "); }

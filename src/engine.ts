@@ -53,14 +53,15 @@ export function validateConfig(raw: unknown): MissionConfig {
   }
   return { ...settings, objective: text(c.objective, "objective", 6000), mode, ...(spec ? { spec } : {}) };
 }
-function newPass(config: MissionConfig, at: string): Pass {
-  return { id: randomUUID(), startedAt: at, deadlineAt: new Date(Date.parse(at) + config.maxMinutes * 60_000).toISOString(), continuations: 0, planned: false, toolCalls: [], stopIds: [],
+/** A pass has no deadline until its first counted acquisition starts the wall-clock. */
+function newPass(at: string): Pass {
+  return { id: randomUUID(), startedAt: at, continuations: 0, planned: false, toolCalls: [], stopIds: [],
     children: 0, tokens: 0, cost: 0, childTokens: 0, childCost: 0 };
 }
 export function current(state: ResearchState): Mission {
   if (!state.mission) throw new ResearchError(state.intake
-    ? "Intake is pending. Clarify the mission with the user, then call deep_research op='start'."
-    : "No mission. For a user-requested Deep Research investigation, call deep_research op='start' with objective, mode, constraints and deliverables, or use /deep-research with --mode, --spec or a clarifying intake.");
+    ? "Intake is pending. Call deep_research op='start' with the objective, mode, constraints and deliverables."
+    : "No mission. Only the /deep-research command opens one. A research request in plain language needs no mission: it is researched directly with ordinary tools, as skill://deep-research describes.");
   return state.mission;
 }
 export function active(state: ResearchState): Mission {
@@ -85,7 +86,7 @@ function apply(state: ResearchState, event: LedgerEvent): void {
   if (event.type === "mission_created") {
     const config = validateConfig(d.config);
     const pass = object(d.pass) as unknown as Pass;
-    if (!Array.isArray(pass.toolCalls) || !Number.isFinite(Date.parse(pass.deadlineAt))) throw new ResearchError("Corrupt research pass");
+    if (!Array.isArray(pass.toolCalls) || (pass.deadlineAt !== undefined && !Number.isFinite(Date.parse(pass.deadlineAt)))) throw new ResearchError("Corrupt research pass");
     if (state.intake?.id === event.missionId) state.intake = undefined;
     const segment: Segment = { index: 0, at: event.at, reason: "Mission start", ...(config.metric ? { metric: config.metric } : {}) };
     state.mission = { ...config, id: event.missionId, createdAt: event.at, phase: "active", pass: structuredClone(pass), receipts: [], evidence: [], runs: [], segments: [segment], critics: [], verdicts: [], notes: "" };
@@ -105,6 +106,7 @@ function apply(state: ResearchState, event: LedgerEvent): void {
     case "mission_cancelled": m.phase = "cancelled"; m.pauseReason = text(d.reason, "reason"); break;
     case "tool_counted": {
       m.pass.toolCalls.push(text(d.toolCallId, "toolCallId"));
+      m.pass.deadlineAt ??= new Date(Date.parse(event.at) + m.maxMinutes * 60_000).toISOString();
       if (d.children !== undefined) m.pass.children += integer(d.children, "children", 0, 1000);
       break;
     }
@@ -178,7 +180,7 @@ function assertNoOpenWork(state: ResearchState): void {
 export function startEvent(state: ResearchState, config: MissionConfig, at = new Date().toISOString()): LedgerEvent {
   assertNoOpenWork(state);
   const validated = validateConfig(config);
-  return makeEvent(randomUUID(), "mission_created", { config: validated, pass: newPass(validated, at) }, at);
+  return makeEvent(randomUUID(), "mission_created", { config: validated, pass: newPass(at) }, at);
 }
 /** Cold intake: no mission exists until the agent clarifies objective, mode, constraints and deliverables. */
 export function intakeEvent(state: ResearchState, draft: string, settings: MissionSettings, at = new Date().toISOString()): LedgerEvent {
@@ -214,20 +216,20 @@ export function lifecycleEvent(state: ResearchState, op: "resume" | "pause" | "c
   const m = current(state);
   if (op === "resume") {
     if (m.phase !== "paused") throw new ResearchError("Only a paused/inconclusive mission can resume; completed/cancelled missions need a new mission.");
-    return makeEvent(m.id, "pass_resumed", { pass: newPass(m, at) }, at);
+    return makeEvent(m.id, "pass_resumed", { pass: newPass(at) }, at);
   }
   if (op === "pause" && m.phase !== "active") throw new ResearchError("Only an active mission can pause");
   if (op === "cancel" && m.phase === "completed") throw new ResearchError("A completed mission cannot be cancelled; use clear to retire it");
   return makeEvent(m.id, op === "clear" ? "mission_cleared" : op === "cancel" ? "mission_cancelled" : "pass_paused", { reason: reason ?? `User requested ${op}` }, at);
 }
 export function budgetReason(m: Mission, now = Date.now()): string | undefined {
-  if (now >= Date.parse(m.pass.deadlineAt)) return "Mission pass wall-clock budget exhausted";
+  if (m.pass.deadlineAt !== undefined && now >= Date.parse(m.pass.deadlineAt)) return "Mission pass wall-clock budget exhausted";
   if (m.pass.toolCalls.length >= m.maxToolCalls) return "Mission pass acquisition-tool budget exhausted";
   return spendReason(m, now);
 }
 /** Time and usage limits that also bind subagents; `pendingTokens/Cost` is subagent usage not yet persisted by the parent. */
 export function spendReason(m: Mission, now = Date.now(), pendingTokens = 0, pendingCost = 0): string | undefined {
-  if (now >= Date.parse(m.pass.deadlineAt)) return "Mission pass wall-clock budget exhausted";
+  if (m.pass.deadlineAt !== undefined && now >= Date.parse(m.pass.deadlineAt)) return "Mission pass wall-clock budget exhausted";
   const tokens = m.pass.tokens + pendingTokens; const cost = m.pass.cost + pendingCost;
   if (m.maxTokens !== undefined && tokens >= m.maxTokens) return `Mission pass token budget exhausted (${tokens}/${m.maxTokens})`;
   if (m.maxCost !== undefined && cost >= m.maxCost) return `Mission pass cost budget exhausted ($${cost.toFixed(4)}/$${m.maxCost})`;
@@ -284,11 +286,14 @@ function assertShown(r: Receipt, locator: string, cwd: string, kind: "File" | "E
   }
 }
 export interface Prepared { event?: LedgerEvent; result: unknown; }
-/** Starts user-requested research or completes an intake. Operator settings are never model-controlled. */
-function startMission(state: ResearchState, raw: unknown, requestId: string, requestHash: string, evaluator: string, at: string): Prepared {
+/** Completes an intake the user's command opened. Operator settings are never model-controlled, and the tool alone cannot open a mission. */
+function startMission(state: ResearchState, raw: unknown, requestId: string, requestHash: string, at: string): Prepared {
   const intake = state.intake;
-  if (!intake) assertNoOpenWork(state);
-  const settings = intake?.settings ?? { ...DEFAULT_SETTINGS, primaryModel: evaluator };
+  if (!intake) {
+    assertNoOpenWork(state);
+    throw new ResearchError("No intake is open. A mission exists only after the user's /deep-research command. For a research request in plain language, research directly with your ordinary tools as skill://deep-research describes; do not ask the user to run the command.");
+  }
+  const settings = intake.settings;
   const p = object(raw, "mission");
   const metric = p.metric === undefined ? undefined : validateMetric(p.metric, "mission.metric");
   if (metric && settings.metric && hash(metric) !== hash(settings.metric))
@@ -297,9 +302,8 @@ function startMission(state: ResearchState, raw: unknown, requestId: string, req
     ...(settings.metric ?? metric ? { metric: settings.metric ?? metric } : {}),
     constraints: [...new Set([...settings.constraints, ...strings(p.constraints, "mission.constraints")])],
     deliverables: [...new Set([...settings.deliverables, ...strings(p.deliverables, "mission.deliverables")])] });
-  const data = { config, pass: newPass(config, at) };
-  const missionId = intake?.id ?? randomUUID();
-  return { event: makeEvent(missionId, "mission_created", data, at, requestId, requestHash), result: { missionId, ...data } };
+  const data = { config, pass: newPass(at) };
+  return { event: makeEvent(intake.id, "mission_created", data, at, requestId, requestHash), result: { missionId: intake.id, ...data } };
 }
 /** Packet schema version; `serialization` separately versions the canonical hash encoding in validation.ts. */
 const CRITIC_PACKET = "deep-research.critic-packet.v2";
@@ -357,7 +361,7 @@ export function prepareOperation(state: ResearchState, raw: unknown, toolCallId:
     if (previous.requestHash !== requestHash) throw new ResearchError("requestId was already used with different input");
     return { result: { duplicate: true, ...object(previous.data) } };
   }
-  if (op === "start") return startMission(state, input.mission, requestId, requestHash, evaluator, at);
+  if (op === "start") return startMission(state, input.mission, requestId, requestHash, at);
   const m = active(state);
   const emit = (type: LedgerEvent["type"], data: object): Prepared => ({ event: makeEvent(m.id, type, data, at, requestId, requestHash), result: data });
   switch (op) {

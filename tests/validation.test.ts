@@ -156,9 +156,10 @@ test("double dash permits goal text beginning with flags or reserved words", () 
   const c = parseCommand("start --mode web -- --strange status"); if (c.op !== "start") throw new Error("Expected start");
   assert.equal(c.config.objective, "--strange status");
 });
-test("intake permits only control tools", () => {
-  for (const tool of ["ask", "todo", "deep_research"]) assert.equal(intakeBlockedReason(tool), undefined);
-  for (const tool of ["read", "web_search", "task", "bash", "eval"]) assert.match(intakeBlockedReason(tool)!, /intake/);
+test("intake permits only control tools and skill reads", () => {
+  for (const tool of ["ask", "todo", "deep_research"]) assert.equal(intakeBlockedReason(tool, {}), undefined);
+  assert.equal(intakeBlockedReason("read", { path: "skill://deep-research/mission.md" }), undefined);
+  for (const tool of ["read", "web_search", "task", "bash", "eval"]) assert.match(intakeBlockedReason(tool, { path: "src/a.ts" })!, /intake/);
 });
 test("read-only policy blocks product writes, interpreters, goal changes and unknown tools", () => {
   const l = new Ledger(); const m = l.start();

@@ -2,42 +2,43 @@
 
 ## Modules
 
-`index.ts` is the public-API adapter. It registers one command and one tool, captures parent source receipts, meters main-session usage, installs a research-only parent-tool policy, renders the status line and run widget, and requests bounded advisory continuation using `session_stop`. It does not start timers, invoke providers directly, call internal Goal APIs, change models, or alter Git.
+`index.ts` is the public-API adapter. It registers one command and one tool, captures parent source receipts, meters main-session usage, installs a research-only parent-tool policy, shows a status line only for an open intake or an unreadable ledger, and requests bounded advisory continuation using `session_stop`. Outside missions it records fetched addresses and runs the citation check described under [Ordinary research](#ordinary-research). It does not start timers, invoke providers directly, call internal Goal APIs, change models, or alter Git.
 
 `src/engine.ts` prepares and replays versioned events. `prepareOperation` validates an operation and returns a new event plus its result; the adapter appends the event before returning success. `src/types.ts` defines the persisted data structures. The active OMP branch is the source of truth; the adapter caches one replay per branch tip (keyed by the last research entry), so there is no shared mutable mission state across branches or child sessions.
 
-`src/command.ts` parses explicit operator lifecycle, budget, metric and spec choices. It tokenizes without shell evaluation. `--mode` produces a mission config, `--spec` a config from `src/spec.ts`, and neither produces an intake with operator settings only. Execution consent comes from initial `--harness`/`--allow-exec` flags, operator-only `allow harness|exec`/`deny` commands, or the extension's own host `ui.select` dialog, never a model tool call or an `ask` response. A critic selector is resolved through the host before the mission or intake is recorded.
+`src/command.ts` parses explicit operator lifecycle, budget, metric and spec choices. It tokenizes without shell evaluation. `--mode` produces a mission config, `--spec` a config from `src/spec.ts`, and neither produces an intake with operator settings only. Execution consent comes from initial `--harness`/`--allow-exec` flags, or operator-only `allow harness|exec`/`deny` commands, never a dialog, a model tool call or an `ask` response. A critic selector is resolved through the host before the mission or intake is recorded.
 
-`index.ts` shows that dialog (research only / harness / exec) whenever an active data/mixed mission without consent is created (command start, spec, agent `op:"start"` after an intake or from a natural-language request) or resumed, and only when `ctx.hasUI`. The extension, not the model, issues the dialog and reads the answer; a grant persists the same `execution_set` event as `allow`. Dismissal or a headless host keeps research only. The agent's `op:"start"` result reports the consent the operator chose.
+No dialog is shown. A data/mixed mission created or resumed without consent is read-only: the command output names the `allow` commands once, and the agent is told not to attempt execution.
 
-For a natural-language Deep Research request, the agent may call `op:"start"` without an intake. `src/engine.ts` supplies `DEFAULT_SETTINGS` and the host-reported primary model; model-provided budget/permission/critic fields are not applied. An existing intake instead supplies its operator settings. Both paths validate objective, mode, constraints and deliverables, merge the mandatory research-only defaults, persist one `mission_created` event and use the same receipt/verdict workflow. Active or paused missions cannot be replaced. User intent and selection of a mode from the stated request are instruction-level decisions, not a natural-language authorization parser.
+A request in plain language opens no mission. `op:"start"` requires an intake opened by the operator's command and takes its operator settings from it; model-provided budget/permission/critic fields are not applied. It validates objective, mode, constraints and deliverables, merges the mandatory research-only defaults and persists one `mission_created` event. Active or paused missions cannot be replaced. Choosing the mode from the stated request during an intake is an instruction-level decision.
 
-`src/runs.ts` holds segment-scoped run math (baseline, best, effect/MAD, run table). `src/receipts.ts` turns a tool result into a receipt (hashes, preview, `METRIC`/`ASI`, opened sources vs. output links, files whose content was returned, per-agent task records, structured critic answers) and extracts blocking task usage. `src/briefs.ts` holds the critic and iterate briefs and their output schemas. `src/policy.ts` governs known parent tool calls, including the intake allowlist and the `--harness` file/command check. `src/report.ts` performs explicit, append-only local exports with untrusted text escaped. `src/schema.ts` declares the model-visible schema using the host-provided builder. `src/host.ts` is a small structural contract, not a vendored host SDK.
+`src/runs.ts` holds segment-scoped run math (baseline, best, effect/MAD, run table). `src/receipts.ts` turns a tool result into a receipt (hashes, preview, `METRIC`/`ASI`, opened sources vs. output links, files whose content was returned, per-agent task records, structured critic answers) and extracts blocking task usage. `src/briefs.ts` holds the critic and iterate briefs and their output schemas. `src/policy.ts` governs known parent tool calls, including the intake allowlist and the `--harness` file/command check. `src/citations.ts` extracts fetched and cited URLs for the ordinary-research citation check. `src/report.ts` performs explicit, append-only local exports with untrusted text escaped. `src/schema.ts` declares the model-visible schema using the host-provided builder. `src/host.ts` is a small structural contract, not a vendored host SDK.
 
 ## State transitions
 
 ```text
 (nothing) --operator start with --mode or --spec--> active
-(nothing) --user natural-language research request, agent op:"start"--> active (default budgets, no critic; data/mixed asks the operator for exec/harness)
+(nothing) --agent op:"start" without an intake--> refused (a plain-language request needs no mission)
 (nothing) --operator start without either--> intake (no mission; non-control tools blocked)
 intake --agent deep_research op:"start" with clarified objective/mode--> active
 intake --operator cancel/clear--> (nothing)
 active/paused --operator mode <m>--> same phase, new mode (mode_set)
 active/paused --operator allow harness|exec / deny--> same phase, new consent (execution_set)
-active data/mixed without consent, after start or resume --operator dialog choice--> same phase, new consent (execution_set)
 active --operator pause / abort / error / budget--> paused
 active --inconclusive verdict--> paused
 paused --operator resume (new pass budget)--> active
 active --conclusive verdict--> completed
 active/paused --operator cancel--> cancelled
 any current mission --operator clear--> (no current mission)
-completed/cancelled --operator start or user-requested agent op:"start"--> new active mission
+completed/cancelled --operator start--> new active mission or intake
 unreadable ledger --operator reset-ledger--> (nothing); earlier events stay in history, unreplayed
 ```
 
 The append-only session history survives `clear` and `reset-ledger`; current state is retired logically. Old inconclusive verdicts remain visible after resuming. Conclusive verdicts cannot be silently overwritten by a new model request. Idempotent replay of the exact already-saved verdict remains valid after completion.
 
-`execution_set` records the permission profile and prior flags. `allow harness` sets only `allowHarness`; `allow exec` sets only `allowExec`; `deny` clears both. Grants require data/mixed mode. Replay validates the profile, mode and open phase before applying it. Nothing else changes: evidence, runs, pass id, usage, deadline and remaining budgets survive. The next active-research tool call uses the replayed permission; already-running commands are not stopped. A paused mission stays paused until explicit `resume`. A data/mixed mission left without permission (research only chosen, dialog dismissed, or no UI) instructs the agent not to attempt execution and, if essential execution remains unauthorized, to save an inconclusive verdict that points the user at `resume`, which asks again.
+`execution_set` records the permission profile and prior flags. `allow harness` sets only `allowHarness`; `allow exec` sets only `allowExec`; `deny` clears both. Grants require data/mixed mode. Replay validates the profile, mode and open phase before applying it. Nothing else changes: evidence, runs, pass id, usage, deadline and remaining budgets survive. The next active-research tool call uses the replayed permission; already-running commands are not stopped. A paused mission stays paused until explicit `resume`. A data/mixed mission left without permission (no start flag and no `allow` command) instructs the agent not to attempt execution and, if essential execution remains unauthorized, to save an inconclusive verdict that points the user at `allow harness|exec` followed by `resume`.
+
+A pass has no deadline when it is created. Its first `tool_counted` event sets `deadlineAt` to that event's time plus `maxMinutes`, so reading the mission, planning and waiting for the user cost no time; replay derives the same deadline from the event. Passes recorded by earlier versions carry a deadline from creation and keep it. A `read` of a `skill://` path is not an acquisition: it is never gated, counted or receipted.
 
 ## Evidence flow
 
@@ -106,9 +107,24 @@ next main-session hook → usage_recorded {source:"children"} → pass.tokens/co
 
 Children first seen with no active mission (ordinary delegation before or after research) are not governed. Child sessions never write the parent's ledger; the main instance persists their usage. The plugin does not enforce an OS sandbox; child read-only behavior relies on the host's scout definition.
 
+## Ordinary research
+
+A research request in plain language is handled by the skill alone: no mission, no tool policy, no budgets. The extension adds one advisory check.
+
+```text
+main or child tool_result (not an error) → fetched URLs → the main session's key set
+main read of skill://deep-research… → session armed → fetch keys appended (fetched.v1 entry)
+main session_stop, no active mission, armed, this request read the skill or used the web
+  → cited URLs in the last assistant message → those with no fetch key → one continuation listing them
+```
+
+A fetch is an argument that is itself a URL (a `read` path, a `;`-separated search path), any URL in `bash` or `eval` code, and the URL and redirect target the host reports; a `web_search` query is not. Keys ignore scheme, `www.`, fragment, `utm_*` parameters, parameter order and a trailing slash, and keep other query parameters. Citations are URLs in the answer's prose: code blocks, code spans and HTML tags are skipped, as are hosts without a dot and IP addresses. Subagent fetches are attributed to the main session through `agent.parentId`, using module state shared in-process like the mission registry.
+
+Keys are kept in memory from the start of the process and written to the session only once the skill has been read, at that moment and at each later stop, so a session that never researches keeps no trace. The record is rebuilt from the active branch on session start, switch, branch and tree events. The request marker resets on `before_agent_start`, which continuations do not fire, so one user request gets at most one continuation, whatever the agent does with it. A queued user message, an aborted or failed stop and an active mission take precedence. The check proves that an address was fetched, not that the page supports the claim, and a fetch inferred from command text may not have succeeded.
+
 ## Hosts and output
 
-Interactive (`tui`) and `rpc` hosts run the turn a command queues. OMP 18.6.1 print mode (`-p`, `--mode json`) exits without running it and does not flush the session, so commands that start or resume work are refused there before anything is recorded. Without a UI, command output goes to stderr; with a UI, `notify`, the status line and a run widget (data/mixed missions with runs) are used.
+Interactive (`tui`) and `rpc` hosts run the turn a command queues. OMP 18.6.1 print mode (`-p`, `--mode json`) exits without running it and does not flush the session, so commands that start or resume work are refused there before anything is recorded. Without a UI, command output goes to stderr; with a UI, `notify` is used, plus a status line while an intake is open or the ledger is unreadable.
 
 ## Durability and failure modes
 

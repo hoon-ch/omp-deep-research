@@ -90,8 +90,10 @@ export function specConfig(spec: ParsedSpec, settings: MissionSettings, source: 
     constraints: [...new Set([...settings.constraints, ...spec.constraints])],
     deliverables: [...new Set([...settings.deliverables, ...spec.deliverables])] });
 }
-export const HELP = `Deep Research (Gajae-inspired, not OMP's native /autoresearch)
-/deep-research [start] <objective>            clarifying intake, then the agent starts the mission
+export const HELP = `Deep Research missions (Gajae-inspired, not OMP's native /autoresearch)
+A research request in plain language needs no command: the agent researches at
+once. This command opens the audited mission mode (ledger, budgets, verdict).
+/deep-research [start] <objective>            intake: the agent settles objective and mode, then starts
 /deep-research -- <objective>                 objective that begins with a command word or --
 /deep-research --mode web|data|mixed <objective>   start immediately with an explicit mode
 /deep-research --spec <file.md>                start from a written spec (declares deep-research-mode:)
@@ -106,10 +108,10 @@ Options: --budget 0..8 (default 6); --max-tools 1..1000 (default 60);
 --max-minutes 1..240 (default 20); --max-tokens N; --max-cost USD (both include subagents);
 --critic @review_worker (model role or provider/model); --metric <name> --direction lower|higher;
 --constraint "..."; --deliverable "...".
-Execution is OFF until you allow it. Starting or resuming a data/mixed mission
-without --harness/--allow-exec asks: research only, harness, or exec (needs an
-interactive UI; dismissing keeps research only). --harness allows writing only
-./autoresearch.sh and running exactly \`bash autoresearch.sh\`; the harness
+The --max-minutes clock starts at the first source the agent reads.
+Execution is OFF until you allow it: --harness/--allow-exec at start, or
+/deep-research allow harness|exec later. Nothing asks. --harness allows writing
+only ./autoresearch.sh and running exactly \`bash autoresearch.sh\`; the harness
 itself is arbitrary code. --allow-exec authorizes any bash/eval. Both are
 data/mixed only and neither is a sandbox. allow/deny preserve evidence, phase
 and budgets; a paused mission still needs resume. deny does not stop

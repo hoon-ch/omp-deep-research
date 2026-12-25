@@ -5,12 +5,33 @@ import { CRITIC_INSTRUCTIONS } from "../src/briefs.ts";
 import { buildReceipt, snapshotHash } from "../src/receipts.ts";
 import { bestRun, effectToNoise } from "../src/runs.ts";
 import type { ToolResult } from "../src/host.ts";
+import { object } from "../src/validation.ts";
 import { Ledger, NOW, VERDICT } from "./helpers.ts";
 
-test("creates an explicit bounded mission", () => {
+test("creates an explicit bounded mission whose clock has not started", () => {
   const l = new Ledger(); const m = l.start();
   assert.equal(m.phase, "active"); assert.equal(m.mode, "web"); assert.equal(m.allowExec, false);
-  assert.equal(m.pass.deadlineAt, "2026-10-06T00:20:00.000Z");
+  assert.equal(m.pass.deadlineAt, undefined);
+  assert.equal(budgetReason(m, Date.parse(NOW) + 24 * 3_600_000), undefined);
+});
+test("the pass clock starts at the first counted acquisition, restarts with a resumed pass, and recorded deadlines still bind", () => {
+  const l = new Ledger(); l.start();
+  // 19 minutes pass before the first source: a slow answer to a question costs the pass nothing.
+  l.add(makeEvent(l.state().mission!.id, "tool_counted", { toolCallId: "a" }, "2026-10-06T00:19:00.000Z"));
+  l.add(makeEvent(l.state().mission!.id, "tool_counted", { toolCallId: "b" }, "2026-10-06T00:30:00.000Z"));
+  assert.equal(l.state().mission!.pass.deadlineAt, "2026-10-06T00:39:00.000Z");
+  assert.equal(budgetReason(l.state().mission!, Date.parse("2026-10-06T00:38:59.000Z")), undefined);
+  assert.match(budgetReason(l.state().mission!, Date.parse("2026-10-06T00:39:00.000Z"))!, /wall-clock/);
+  l.add(lifecycleEvent(l.state(), "pause", NOW)); l.add(lifecycleEvent(l.state(), "resume", NOW));
+  assert.equal(l.state().mission!.pass.deadlineAt, undefined);
+  // A ledger written before the clock moved carries the deadline from creation.
+  const recorded = new Ledger();
+  const created = startEvent(recorded.state(), { ...structuredClone(DEFAULT_SETTINGS), mode: "web", objective: "Recorded by an earlier version" }, NOW);
+  const data = object(created.data);
+  recorded.add({ ...created, data: { ...data, pass: { ...object(data.pass), deadlineAt: "2026-10-06T00:20:00.000Z" } } });
+  assert.match(budgetReason(recorded.state().mission!, Date.parse(NOW) + 21 * 60_000)!, /wall-clock/);
+  recorded.add(makeEvent(recorded.state().mission!.id, "tool_counted", { toolCallId: "late" }, "2026-10-06T00:10:00.000Z"));
+  assert.equal(recorded.state().mission!.pass.deadlineAt, "2026-10-06T00:20:00.000Z");
 });
 test("rejects invalid or unsafe config", () => {
   for (const override of [{ mode: "invalid" }, { mode: undefined }, { allowExec: true }, { allowHarness: true }, { maxContinuations: 9 }, { maxToolCalls: 0 }, { maxMinutes: NaN }]) {
@@ -483,45 +504,43 @@ test("intake creates no mission; start applies operator settings the tool cannot
   l.add(intakeEvent(l.state(), "compare approaches", { ...structuredClone(DEFAULT_SETTINGS), maxToolCalls: 7, allowHarness: true }, NOW));
   assert.equal(l.state().mission, undefined); assert.equal(l.state().intake!.draft, "compare approaches");
   assert.throws(() => l.op({ op: "notes", notes: "early" }), /Intake is pending/);
-  l.op({ op: "start", mission: { ...MISSION, maxToolCalls: 999, allowExec: true } }, "start-1");
+  const input = { op: "start", allowExec: true, maxToolCalls: 999, mission: {
+    ...MISSION, allowExec: true, maxToolCalls: 999, maxChildren: 32, maxContinuations: 8, maxMinutes: 240, maxTokens: 1000000, maxCost: 1000,
+    criticModel: "test/critic", primaryModel: "test/impostor",
+  } };
+  l.op(input, "start-1");
   const m = l.state().mission!;
   assert.equal(l.state().intake, undefined); assert.equal(m.mode, "data"); assert.equal(m.maxToolCalls, 7);
   assert.equal(m.allowHarness, true); assert.equal(m.allowExec, false);
+  assert.equal(m.maxChildren, DEFAULT_SETTINGS.maxChildren); assert.equal(m.maxContinuations, DEFAULT_SETTINGS.maxContinuations);
+  assert.equal(m.maxMinutes, DEFAULT_SETTINGS.maxMinutes); assert.equal(m.maxTokens, undefined); assert.equal(m.maxCost, undefined);
+  assert.equal(m.criticModel, undefined); assert.equal(m.primaryModel, undefined);
   assert.deepEqual(m.constraints, [...DEFAULT_SETTINGS.constraints, "Use the existing benchmark only"]);
-  assert.equal((l.op({ op: "start", mission: { ...MISSION, maxToolCalls: 999, allowExec: true } }, "start-1") as { duplicate: boolean }).duplicate, true);
+  assert.deepEqual(m.deliverables, [...DEFAULT_SETTINGS.deliverables, ...MISSION.deliverables]);
+  assert.equal((l.op(input, "start-1") as { duplicate: boolean }).duplicate, true);
+  assert.equal(l.state().events.filter(e => e.type === "mission_created").length, 1);
+  assert.throws(() => l.op({ ...input, mission: { ...input.mission, objective: "Different question" } }, "start-1"), /different input/);
   assert.throws(() => l.op({ op: "start", mission: MISSION }, "start-2"), /open mission exists/);
 });
-test("start without intake cannot grant itself permissions, budgets or a critic", () => {
+test("the tool alone cannot open a mission: start needs an intake the user's command opened", () => {
   const l = new Ledger();
-  const input = { op: "start", allowExec: true, maxToolCalls: 999, mission: {
-    ...MISSION, allowExec: true, allowHarness: true, maxToolCalls: 999, maxChildren: 32,
-    maxContinuations: 8, maxMinutes: 240, maxTokens: 1000000, maxCost: 1000,
-    criticModel: "test/critic", primaryModel: "test/impostor",
-  } };
-  l.op(input, "natural-start");
-  const m = l.state().mission!;
-  assert.equal(m.objective, MISSION.objective); assert.equal(m.mode, "data");
-  assert.equal(m.allowExec, false); assert.equal(m.allowHarness, false);
-  assert.equal(m.maxToolCalls, DEFAULT_SETTINGS.maxToolCalls); assert.equal(m.maxChildren, DEFAULT_SETTINGS.maxChildren);
-  assert.equal(m.maxContinuations, DEFAULT_SETTINGS.maxContinuations); assert.equal(m.maxMinutes, DEFAULT_SETTINGS.maxMinutes);
-  assert.equal(m.maxTokens, undefined); assert.equal(m.maxCost, undefined); assert.equal(m.criticModel, undefined);
-  assert.equal(m.primaryModel, "test/main");
-  assert.deepEqual(m.constraints, [...DEFAULT_SETTINGS.constraints, ...MISSION.constraints]);
-  assert.deepEqual(m.deliverables, [...DEFAULT_SETTINGS.deliverables, ...MISSION.deliverables]);
-  const retry = l.op(input, "natural-start");
-  assert.ok(retry && typeof retry === "object" && "duplicate" in retry && retry.duplicate === true);
-  assert.equal(l.state().events.length, 1);
-  assert.throws(() => l.op({ ...input, mission: { ...input.mission, objective: "Different question" } }, "natural-start"), /different input/);
+  assert.throws(() => l.op({ op: "start", mission: MISSION }, "plain-request"), /only after the user's \/deep-research command/);
+  assert.equal(l.state().mission, undefined); assert.equal(l.entries.length, 0);
+  const m = l.start();
   for (const phase of ["active", "paused"] as const) {
     if (phase === "paused") l.add(lifecycleEvent(l.state(), "pause", NOW));
     assert.throws(() => l.op({ op: "start", mission: MISSION }), /open mission exists/);
     assert.equal(l.state().mission!.id, m.id); assert.equal(l.state().mission!.phase, phase);
   }
+  l.add(lifecycleEvent(l.state(), "cancel", NOW));
+  assert.throws(() => l.op({ op: "start", mission: MISSION }), /only after the user's \/deep-research command/);
+  assert.equal(l.state().mission!.id, m.id);
 });
-test("a new natural-language mission does not inherit prior execution consent", () => {
+test("a new mission does not inherit a cancelled mission's execution consent, critic or budgets", () => {
   const l = new Ledger();
   l.start({ mode: "data", allowExec: true, criticModel: "test/critic", maxToolCalls: 7 });
   l.add(lifecycleEvent(l.state(), "cancel", NOW));
+  l.add(intakeEvent(l.state(), "next question", structuredClone(DEFAULT_SETTINGS), NOW));
   l.op({ op: "start", mission: MISSION });
   assert.equal(l.state().mission!.allowExec, false);
   assert.equal(l.state().mission!.criticModel, undefined);

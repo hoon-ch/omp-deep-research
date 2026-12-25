@@ -46,7 +46,8 @@ export interface Intake {
 export interface Pass {
   id: string;
   startedAt: string;
-  deadlineAt: string;
+  /** Set by the pass's first counted acquisition, so reading the mission, planning and waiting for the user cost no time. Earlier ledgers carry it from creation. */
+  deadlineAt?: string;
   continuations: number;
   planned?: boolean;
   toolCalls: string[];

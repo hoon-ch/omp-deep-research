@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **Plain-language research is no longer a mission:** asking in ordinary words ("research…", "compare…", "look into…") now makes the agent research at once with its ordinary tools, guided by the rewritten skill. No mission is created, no mode or permission is asked, no budget applies and nothing is shown. The skill covers stating how the request was read, asking at most one question when the answer would change the research, matching effort to the question, opening pages before citing them, working alone unless parts are independent, checking decisive claims against the source before answering, and an answer-first format in plain words.
+- **Missions are opt-in:** only `/deep-research` opens a mission. `deep_research` `op:"start"` completes an intake that command opened and is refused without one, so the tool alone cannot open a mission. The mission protocol moved from the skill to `skill://deep-research/mission.md`.
+- **Citation check for ordinary research:** once a session has read the skill, the extension records the addresses of the pages it fetches (main session and subagents) and, once per request, tells the agent which cited addresses have no fetch on record, so it can open them or correct the citations. It never blocks an answer, compares addresses only, and ignores addresses in code and local services.
+- **No execution dialog:** starting or resuming a data/mixed mission no longer opens a dialog. Execution stays off until `--harness`/`--allow-exec` at start or `/deep-research allow harness|exec`; the command output says so in one line.
+- **Pass clock starts at the first source:** the `--max-minutes` clock starts at the pass's first acquisition call instead of at mission creation, so planning and waiting for the user no longer consume the pass. Before, a mission whose first acquisition came 20 minutes after its creation had every call refused.
+- **Quiet missions:** the status-line counters, the evidence and run widget, the paused banner, and the plan and verdict notifications are gone. A pause is still announced once; `/deep-research status` and `/deep-research runs` show state on demand. A status line remains only for an open intake and an unreadable ledger.
+- **Lighter intake:** the agent settles objective and mode from the request and asks one question only when the answer would change the research, instead of always asking for goal, constraints, deliverables and mode. Reading a skill is allowed during an intake.
+- **Skill reads cost nothing:** a `read` of a `skill://` path is never gated by the plan, counted against a mission's budget or receipted.
+- **Public delegation in missions:** outside data mode, `duet_delegate` with kind `task`, `review` or `research` is allowed as a counted acquisition whose result is a lead; `code` delegation stays blocked.
+
 ## 0.7.1 — 2026-10-22
 
 - **Objective apostrophes:** quotes open only at the start of a command token, so objectives such as `PostgreSQL's default max_connections` no longer fail to parse. Quoted tokens, escapes and `--` retain their behavior.

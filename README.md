@@ -4,9 +4,14 @@
 
 > 버전 0.7.1입니다. 단위·어댑터 계약 테스트와 OMP 실제 실행 결과는 [VERIFICATION.md](docs/VERIFICATION.md)에 기록했습니다.
 
+조사 방식은 두 가지입니다. 말로 요청하면 에이전트가 스킬에 따라 바로 조사하고, `/deep-research` 명령은 근거 원장·예산·verdict를 남기는 미션을 엽니다.
+
 ```text
-자연어 Deep Research 요청 → deep_research start
-  또는 /deep-research [--mode …] → (모드 없으면) intake → deep_research start
+말로 하는 조사 요청 → 스킬을 읽고 바로 조사 (미션·승인·상태 표시 없음)
+  → 원문 읽기 → 핵심 주장을 원문과 대조 → 답변
+  → 인용한 주소 중 가져온 기록이 없는 것을 확장이 한 번 알려 줌
+
+/deep-research [--mode …] → (모드 없으면) intake → deep_research start
   → 원문 읽기 / 허용된 데이터 실험(autoresearch.sh 하네스)
   → 도구 결과 영수증 → 근거 원장
   → 선택적 critic 검토
@@ -49,15 +54,32 @@ omp plugin link ~/repos/omp-deep-research
 
 ## 2. 사용 예시
 
-슬래시 명령 없이 자연어로 Deep Research를 요청할 수 있습니다.
+### 말로 요청하기
+
+명령 없이 평소처럼 요청합니다.
 
 ```text
-Deep Research로 OMP와 Gajae Code의 최신 멀티프로바이더 지원을 공식 문서와 소스로 비교해줘
+전기차 충전 요금제를 비교해줘. 집에 충전기는 없고 한 달에 1,500km쯤 타.
+이 프로젝트의 가족 기능이 엉성한 것 같아. 어떻게 고치면 좋을지 리서치해줘.
 ```
 
-에이전트는 요청에 적힌 목표·범위·출처에서 모드를 정하고, 중요한 조건이 빠진 경우에만 질문합니다. 일반 질문이나 코딩 요청을 자동으로 조사 미션으로 바꾸지는 않습니다. 자연어 시작은 기본 예산(도구 60회, 하위 에이전트 8개, 20분, 추가 진행 6회), critic 없음으로 시작하며, data/mixed 미션이면 실행 범위를 선택 창으로 묻습니다. 이미 active/paused 미션이 있으면 덮어쓰지 않습니다. 예산이나 critic을 지정하려면 아래 명령을 사용하세요.
+에이전트는 `deep-research` 스킬을 읽고 바로 조사합니다. 미션을 만들지 않고, 모드나 실행 권한을 묻지 않으며, 상태 줄이나 위젯을 띄우지 않습니다. 스킬이 정하는 방식은 다음과 같습니다.
 
-각 패스를 시작하면 에이전트가 첫 자료 수집 전에 하위 질문과 확인할 출처 또는 실험을 3~5줄로 정리해 `deep_research(op:"notes")`로 저장합니다. 확장은 저장한 계획을 `Research plan` 알림으로 보여주며, 긴 계획은 처음 800자 뒤에 `…`를 붙입니다. 계획을 기록하기 전에는 자료 수집 도구를 차단합니다. 에이전트는 승인 응답을 기다리지 않고 조사를 계속합니다. 방향을 바꾸려면 진행 중에 중단하고 지시할 수 있습니다.
+- 요청을 어떻게 이해했는지 한 문장으로 알리고 시작합니다. 답에 따라 조사 내용이 달라지고 사용자가 답할 수 있는 경우에만, 먼저 살펴본 뒤 질문 하나를 합니다.
+- 질문의 크기에 맞춰 조사합니다. 검색 결과와 요약은 단서로만 쓰고, 인용할 페이지는 직접 엽니다.
+- 기본은 혼자 조사하고, 서로 독립된 부분이 있을 때만 읽기 전용 scout에 맡깁니다.
+- 답하기 전에 결론이 기대는 주장을 원문과 다시 대조하고, 틀린 문장만 고칩니다.
+- 답을 먼저 쉬운 말로 쓰고, 근거와 출처, 확인하지 못한 점, 가정한 것을 이어서 적습니다.
+
+조사 요청은 읽기만 허용합니다. 파일 수정이나 코드 실행을 함께 요청했다면 조사를 마친 뒤 그 작업만 합니다. 이 경로에는 확장의 도구 차단이 없으므로, 이 규칙은 스킬 지침과 OMP의 기존 승인 절차로 지켜집니다.
+
+확장이 이 경로에서 하는 일은 하나입니다. 세션이 스킬을 읽은 뒤부터 가져온 페이지의 주소를 기록해 두었다가, 답변이 인용한 주소 중 가져온 기록이 없는 것이 있으면 요청당 한 번 그 목록을 에이전트에게 알립니다. 에이전트는 그 페이지를 열어 확인하거나 인용을 고칩니다. 답변을 막지 않고 반복하지도 않습니다. 주소만 비교하므로 페이지가 주장을 뒷받침하는지는 판단하지 않습니다. 코드 블록이나 백틱 안의 주소, 로컬 서비스 주소는 인용으로 보지 않습니다.
+
+### 미션으로 조사하기
+
+근거 원장, 예산, 구조화된 verdict, 내보내기가 필요하면 `/deep-research` 명령으로 미션을 엽니다. 미션은 이 명령으로만 시작하며, 말로 한 요청이 미션으로 바뀌지 않습니다. 이미 active/paused 미션이 있으면 덮어쓰지 않습니다.
+
+각 패스를 시작하면 에이전트가 첫 자료 수집 전에 하위 질문과 확인할 출처 또는 실험을 3~5줄로 정리해 `deep_research(op:"notes")`로 저장하고, 계획을 한 문장으로 알립니다. 계획을 기록하기 전에는 자료 수집 도구를 차단합니다. 에이전트는 승인 응답을 기다리지 않고 조사를 계속합니다. 방향을 바꾸려면 진행 중에 중단하고 지시할 수 있습니다.
 
 `--mode`를 주면 명시한 모드로 바로 시작합니다.
 
@@ -65,7 +87,7 @@ Deep Research로 OMP와 Gajae Code의 최신 멀티프로바이더 지원을 공
 /deep-research --mode web OMP와 Gajae Code의 최신 멀티프로바이더 지원을 공식 문서와 소스로 비교해줘
 ```
 
-`--mode` 없이 실행하면 **intake**가 열립니다. 에이전트가 `ask`로 목표·제약·결과물·모드를 확인한 뒤 `deep_research(op:"start")`로 미션을 만듭니다. 그 전에는 조사 도구가 모두 차단됩니다. 모드는 파일 존재 여부로 추론하지 않습니다.
+`--mode` 없이 실행하면 **intake**가 열립니다. 에이전트가 요청에서 목표·제약·결과물과 모드를 정해 `deep_research(op:"start")`로 미션을 만듭니다. 요청만으로 정해지면 어떻게 이해했는지 한 문장으로 알리고 바로 시작하며, 답에 따라 조사 내용이 달라질 때만 질문 하나를 합니다. 그 전에는 조사 도구가 모두 차단됩니다(스킬 읽기는 제외). 모드는 답하려면 무엇을 읽어야 하는지로 정하며, 파일 존재 여부로 추론하지 않습니다.
 
 ```text
 /deep-research 이 프로젝트의 직렬화 방식 중 어느 쪽이 빠른지 알아봐줘
@@ -103,28 +125,18 @@ deep-research-metric-direction: lower
 /deep-research --mode data --harness --metric latency_ms --direction lower --budget 4 --max-tools 40 기존 벤치마크로 JSON 파서 두 개의 지연 시간을 비교해줘. 제품 코드는 변경하지 마.
 ```
 
-**`--harness`**는 작업 디렉터리 루트의 `autoresearch.sh` 한 파일만 `write`로 쓰고, 정확히 `bash autoresearch.sh`(동기 실행, 루트 디렉터리)만 실행하도록 허용합니다. 심볼릭 링크·하드 링크된 `autoresearch.sh`는 거부합니다. 그래도 하네스 내용은 에이전트가 작성한 **임의 코드**이므로 격리 기능이 아닙니다. 실험이 진행되면 편집기 위에 현재 세그먼트의 실행 표(baseline `b`, 최선 `*`, keep/discard, 제외 표시)가 나타납니다.
+**`--harness`**는 작업 디렉터리 루트의 `autoresearch.sh` 한 파일만 `write`로 쓰고, 정확히 `bash autoresearch.sh`(동기 실행, 루트 디렉터리)만 실행하도록 허용합니다. 심볼릭 링크·하드 링크된 `autoresearch.sh`는 거부합니다. 그래도 하네스 내용은 에이전트가 작성한 **임의 코드**이므로 격리 기능이 아닙니다. 현재 세그먼트의 실행 표(baseline `b`, 최선 `*`, keep/discard, 제외 표시)는 `/deep-research runs`로 봅니다.
 
 **`--allow-exec`는 임의 코드 실행 권한입니다.** OMP의 `bash`·`eval`을 모두 허용합니다. 두 옵션 모두 `data`/`mixed` 모드 전용입니다. 별도 작업 복사본이나 컨테이너에서 사용하고, 기존 OMP 승인 절차를 유지하십시오.
 
-`--harness`나 `--allow-exec` 없이 data/mixed 미션을 시작하거나 재개하면 확장이 직접 선택 창을 띄웁니다. 자연어 요청이나 intake로 시작한 미션, `--spec` 미션도 같습니다.
-
-| 선택 | 결과 |
-|---|---|
-| `Research only: read sources, run nothing` (창을 닫아도 동일) | 실행 없이 조사만 |
-| `Harness: write and run ./autoresearch.sh only (arbitrary code, not sandboxed)` | `--harness`, `allow harness`와 같은 권한 |
-| `Exec: run any bash/eval (not sandboxed)` | `--allow-exec`, `allow exec`와 같은 권한 |
-
-선택 창은 에이전트가 아니라 확장이 띄우므로 이 응답만 실행 권한으로 인정합니다. 에이전트의 `ask` 응답은 여전히 권한이 아닙니다. 대화형 UI가 없는 실행(`omp --mode rpc --no-ui` 등)에서는 창이 뜨지 않고 조사만 합니다. 조사만 선택했다가 실험이 필요해지면, 미션이 일시정지된 뒤 `/deep-research resume`을 실행하면 다시 묻습니다.
-
-명령으로 직접 바꿀 수도 있습니다.
+두 옵션 없이 시작한 data/mixed 미션은 읽기만 합니다. 확장은 실행 권한을 묻지 않고, 시작할 때 실행이 꺼져 있다는 것과 켜는 명령을 한 줄로 알립니다. 실험이 필요해지면 명령으로 허용합니다.
 
 ```text
 /deep-research allow harness
 /deep-research resume
 ```
 
-`allow harness`는 하네스만 허용하며 기존 `exec` 권한을 해제합니다. 임의 `bash`·`eval`이 필요하면 대신 `allow exec`를 사용합니다. `deny`는 두 권한을 모두 해제합니다. 세 명령과 선택 창은 목표·근거·실행 기록·현재 예산과 상태를 유지하고 `execution_set` 이벤트를 원장에 기록합니다. `resume`은 미션이 일시정지된 경우에만 필요합니다.
+`allow harness`는 하네스만 허용하며 기존 `exec` 권한을 해제합니다. 임의 `bash`·`eval`이 필요하면 대신 `allow exec`를 사용합니다. `deny`는 두 권한을 모두 해제합니다. 세 명령은 목표·근거·실행 기록·현재 예산과 상태를 유지하고 `execution_set` 이벤트를 원장에 기록합니다. `resume`은 미션이 일시정지된 경우에만 필요합니다.
 
 권한 부여는 active/paused 상태의 data/mixed 미션에서만 가능합니다. web 미션이면 먼저 `mode data` 또는 `mode mixed`로 변경하세요. intake 중이거나 completed/cancelled 상태에서는 권한을 변경할 수 없습니다. 권한이 남아 있으면 web으로 전환하기 전에 `deny`를 실행해야 합니다.
 
@@ -145,7 +157,7 @@ deep-research-metric-direction: lower
 | `/deep-research allow harness\|exec` | 열린 data/mixed 미션의 실행 권한 대체. `harness`는 기존 `exec` 해제 |
 | `/deep-research deny` | 열린 미션의 두 실행 권한 해제. 실행 중인 명령은 종료하지 않음 |
 | `/deep-research pause` | 현재 패스를 일시중지하고 중단 요청 |
-| `/deep-research resume` | 근거와 이전 결론을 유지하며 새 예산의 패스 시작. 실행 권한이 없는 data/mixed 미션이면 실행 범위를 다시 물음 |
+| `/deep-research resume` | 근거와 이전 결론을 유지하며 새 예산의 패스 시작 |
 | `/deep-research cancel` | 미션 또는 intake 취소. 자동 재시작 없음 |
 | `/deep-research clear` | 현재 미션(또는 intake)을 논리적으로 정리. 원장은 삭제하지 않음 |
 | `/deep-research export` | 새로운 로컬 폴더에 Markdown·JSON·JSONL을 저장하고 `report.md` 경로 표시 |
@@ -157,7 +169,7 @@ deep-research-metric-direction: lower
 | `--budget 0..8` | 패스당 추가 자동 이어가기 요청 수. 기본 6 |
 | `--max-tools 1..1000` | 패스당 부모 세션의 자료 수집 도구 호출 한도. 기본 60 |
 | `--max-children 0..32` | 패스당 생성할 수 있는 서브에이전트 수. scout와 구성된 critic 모두 `task` 항목 하나가 1. 기본 8 |
-| `--max-minutes 1..240` | 패스의 경과 시간 제한. 기본 20분 |
+| `--max-minutes 1..240` | 패스의 경과 시간 제한. 기본 20분. 패스의 첫 자료 수집부터 셈 |
 | `--max-tokens N`, `--max-cost USD` | 패스당 모델 사용량(토큰, 제공자 보고 비용) 한도. 메인 세션과 scout 사용량 합계 |
 | `--critic @review_worker` | critic 모델 role 또는 `provider/model`. 플러그인의 `deep-research-critic` 에이전트가 그 모델로 검토. 임의 대체하지 않음 |
 | `--constraint "..."` | 제약 추가. 반복 지정 가능 |
@@ -165,13 +177,13 @@ deep-research-metric-direction: lower
 
 `--budget`은 전체 모델 호출 횟수가 아닙니다. 시간·도구·토큰·비용 예산은 부모 도구 호출/종료 경계에서 검사하며, 실행 중인 긴 명령을 강제 종료하지 않습니다. 토큰·비용은 메인 세션의 어시스턴트 응답과, 미션이 띄운 서브에이전트의 응답을 합산합니다. 미션이 중단되거나 예산을 소진했을 때 결론을 저장하지 못했다면, 이를 완료로 위장하지 않고 `paused`로 남깁니다.
 
-자동 일시정지는 알림에 이유와 근거 보존 여부, `/deep-research resume`·`/deep-research export`를 표시합니다. 일시정지한 미션은 편집기 위에도 이유와 두 명령을 남깁니다. data/mixed 미션에 실험 기록이 있으면 그 아래에 최근 실행 표를 함께 표시합니다. 활성 미션의 상태 줄에는 현재 패스의 남은 분이 표시됩니다.
+자동 일시정지는 알림에 이유와 근거 보존 여부, `/deep-research resume`·`/deep-research export`를 표시합니다. 미션은 상태 줄이나 위젯을 띄우지 않습니다. 목표, 예산 사용량, 남은 시간은 `/deep-research status`로, 실행 표는 `/deep-research runs`로 확인합니다. 상태 줄은 사용자가 조치해야 풀리는 두 경우에만 나타납니다: intake가 열려 있을 때와 원장을 읽을 수 없을 때입니다.
 
-`resume`으로 시작한 새 패스에도 첫 자료 수집 전 `op:"notes"` 계획 기록이 필요합니다. 패스의 첫 계획만 알림으로 표시하고, 이후 작업 메모는 조용히 저장합니다. 계획 기록과 미션 조회는 자료 수집 예산을 사용하지 않습니다.
+`resume`으로 시작한 새 패스에도 첫 자료 수집 전 `op:"notes"` 계획 기록이 필요합니다. 계획 기록, 미션 조회, 스킬(`skill://`) 읽기는 자료 수집 예산을 사용하지 않고 패스의 시계도 시작하지 않습니다.
 
-활성 미션은 편집기 위 진행 위젯에 최신 근거를 최대 3개 표시합니다. 각 줄에는 근거 ID, stance, 최대 70자의 제목이 나옵니다. data/mixed 미션에 실험 기록이 있으면 그 아래에 현재 세그먼트의 최근 실행을 최대 5개 표시합니다. 근거와 실험 기록이 모두 없거나 미션이 완료·취소되면 위젯을 숨깁니다.
+패스의 시간 한도는 그 패스의 첫 자료 수집 호출부터 셉니다. 미션을 만든 뒤 계획을 세우거나 사용자의 답을 기다리는 시간은 한도에 들어가지 않습니다.
 
-verdict를 저장하면 판정과 신뢰도를 알리고, 에이전트가 채팅에 판정·신뢰도, 각 finding의 근거 ID와 출처, 모든 caveat를 전달합니다. `inconclusive`는 미션을 일시정지하며 `/deep-research resume`으로 후속 패스를 시작합니다. 보고서는 자동으로 내보내지 않습니다.
+verdict를 저장하면 에이전트가 채팅에 판정·신뢰도, 각 finding의 근거 ID와 출처, 모든 caveat를 전달합니다. `inconclusive`는 미션을 일시정지하며 `/deep-research resume`으로 후속 패스를 시작합니다. 보고서는 자동으로 내보내지 않습니다.
 
 헤드리스 실행은 `omp --mode rpc --no-ui`를 씁니다. `/deep-research --mode … <objective>`를 `prompt` 명령으로 보내고 `session_settled` 프레임까지 기다리면 미션이 끝까지 실행됩니다. OMP 18.6.1의 `omp -p`는 명령이 예약한 후속 턴을 실행하지 않고 종료하므로, 미션을 시작·재개하는 명령은 기록 전에 거부합니다. UI가 없을 때 `status`·`runs`·`export`·`help` 출력과 오류는 stderr로 나갑니다.
 
@@ -211,7 +223,7 @@ verdict를 저장하면 판정과 신뢰도를 알리고, 에이전트가 채팅
 | `op` | 내용 |
 |---|---|
 | `read` | 요약, 전체 미션, 최근 도구 영수증, 세그먼트별 실행, 탐색 브리프, critic 브리프, 다음 실험 브리프. `view: "summary"\|"full"\|"receipts"\|"runs"\|"explore"\|"critic"\|"iterate"` |
-| `start` | 자연어 조사 요청을 기본 설정으로 시작하거나 대기 중인 intake를 미션으로 전환. 목표·모드·제약·결과물과 선택적 지표를 받음. 예산·실행 권한·critic은 변경 불가. 실행 권한 없는 data/mixed 미션이면 확장이 사용자에게 선택 창을 띄움 |
+| `start` | `/deep-research` 명령이 연 intake를 미션으로 전환. 목표·모드·제약·결과물과 선택적 지표를 받음. 예산·실행 권한·critic은 변경 불가. intake 없이 호출하면 거부하므로 도구만으로는 미션을 열 수 없음 |
 | `evidence` | 원문 읽기 결과와 연결된 근거 추가. 같은 출처·주장·stance는 중복 제거 |
 | `segment` | 작업량·측정 방식·지표가 바뀌어 이전 실행과 비교할 수 없을 때 새 세그먼트 시작 |
 | `run` | 실제 출력의 `METRIC`으로 baseline/keep/discard/crash/checks_failed 기록. `ASI` 줄도 함께 보존 |
@@ -229,18 +241,18 @@ verdict를 저장하면 판정과 신뢰도를 알리고, 에이전트가 채팅
 
 경로가 존재한다는 사실만 기록하려면 `glob`·`find` 영수증으로 `"source": "listing"` 근거를 남깁니다. 줄 범위 없이 목록에 나온 경로만 인용할 수 있고, 파일 내용에 대한 주장의 근거가 되지는 않습니다. 이 구분은 critic 브리프와 보고서에 출처 종류로 드러납니다. 실제 출처의 진실성이나 주장과의 논리적 부합성까지 자동 증명하는 것은 아닙니다.
 
-미션이 활성인 동안 부모 세션 도구 정책(OMP 18.6.x 기준 이름):
+미션이 활성인 동안 부모 세션 도구 정책(OMP 18.6.x 기준 이름). 말로 요청한 조사에는 이 정책이 적용되지 않습니다.
 
 | 분류 | 도구 |
 |---|---|
-| 항상 허용, 예산 미차감 | `deep_research`, `ask`, `todo`, `wait`, `think` |
-| 허용, 예산 차감 | `read`, `grep`, `find`, `glob`, `ast_grep`, `web_search`, `recall`, 읽기 전용 `github` op, `agent:"scout"` `task` |
-| `data` 모드에서 차단 | `web_search`, `github`, URL 경로를 가진 모든 도구 호출(`read`, `grep` 등은 URL을 직접 가져옴) |
-| harness 권한(`--harness`, `allow harness` 또는 선택 창, data/mixed)에서만 허용 | 루트 `autoresearch.sh`로의 `write`, 정확히 `bash autoresearch.sh` |
-| exec 권한(`--allow-exec`, `allow exec` 또는 선택 창, data/mixed)에서만 허용 | `bash`, `eval`, 루트 `autoresearch.sh`로의 `write` |
-| 그 외 전부 차단 | `edit`, `ast_edit`, 그 밖의 `write`, `lsp`, `goal`, 알 수 없는 도구 등 |
+| 항상 허용, 예산 미차감 | `deep_research`, `ask`, `todo`, `wait`, `think`, `skill://` 경로의 `read` |
+| 허용, 예산 차감 | `read`, `grep`, `find`, `glob`, `ast_grep`, `web_search`, `recall`, 읽기 전용 `github` op, `agent:"scout"` `task`, `duet_delegate`의 공개 위임(`kind`가 `task`·`review`·`research`) |
+| `data` 모드에서 차단 | `web_search`, `github`, `duet_delegate`, URL 경로를 가진 모든 도구 호출(`read`, `grep` 등은 URL을 직접 가져옴) |
+| harness 권한(`--harness` 또는 `allow harness`, data/mixed)에서만 허용 | 루트 `autoresearch.sh`로의 `write`, 정확히 `bash autoresearch.sh` |
+| exec 권한(`--allow-exec` 또는 `allow exec`, data/mixed)에서만 허용 | `bash`, `eval`, 루트 `autoresearch.sh`로의 `write` |
+| 그 외 전부 차단 | `edit`, `ast_edit`, 그 밖의 `write`, `lsp`, `goal`, `duet_delegate`의 `code` 위임, 알 수 없는 도구 등 |
 
-intake 중에는 위 표와 무관하게 `deep_research`, `ask`, `todo`, `wait`, `think`만 허용됩니다.
+intake 중에는 위 표와 무관하게 `deep_research`, `ask`, `todo`, `wait`, `think`와 `skill://` 읽기만 허용됩니다.
 
 쓰기에 `requestId`를 지정하면 동일 입력 재시도가 멱등 처리됩니다. 이미 결론을 저장한 뒤 응답이 유실되어 같은 요청을 반복해도 결론을 중복 저장하지 않습니다. 다른 입력에 같은 ID를 재사용하면 거부합니다.
 
@@ -284,6 +296,12 @@ io.github.hoon-ch.omp-deep-research.event.v1
 ```
 
 이벤트를 읽을 때마다 현재 `getBranch()`에서 복원하므로 세션 전환·브랜치 이동·compaction 뒤에도 다른 브랜치의 근거를 섞지 않습니다. 같은 브랜치 끝에서는 복원 결과를 캐시합니다. 원장을 읽을 수 없으면(예: 더 새로운 버전이 쓴 이벤트) 조사 정책 상태를 알 수 없으므로 `deep_research` 외 도구 호출을 막고, `/deep-research reset-ledger`로 이전 이벤트를 재생 대상에서 제외할 수 있습니다. 내부 상태를 전역 변수나 별도 `.gjc/` 파일에 저장하지 않습니다. 영구 보관 여부는 OMP 세션 저장 방식에 따릅니다.
+
+말로 요청한 조사의 인용 주소 점검은 별도 entry에 가져온 페이지의 주소 키만 기록합니다. 세션이 `deep-research` 스킬을 읽은 뒤부터 기록하고, 스킬을 읽지 않은 세션에는 아무것도 남기지 않습니다.
+
+```text
+io.github.hoon-ch.omp-deep-research.fetched.v1
+```
 
 내보내기를 요청하면 작업 디렉터리에 아래 파일이 생깁니다.
 

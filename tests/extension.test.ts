@@ -17,18 +17,13 @@ function mockHost() {
   const notifications: { message: string; kind: string }[] = [];
   const prompts: { content: string; options: unknown }[] = [];
   const schema: Schema = { optional: () => schema };
-  let aborted = false; let pending = false; let failPersist = false; let widget: string[] | undefined;
-  const dialogs: { title: string; options: string[] }[] = [];
-  let pick: (options: string[]) => string | undefined = () => undefined;
+  let aborted = false; let pending = false; let failPersist = false; let status: string | undefined;
   const ctx: CommandContext = {
     cwd: mkdtempSync(join(tmpdir(), "omp-research-test-")), hasUI: true,
     model: { provider: "test", id: "main" }, agent: { kind: "main", id: "session-test" },
     models: { resolve: s => s === "test/critic" ? { provider: "test", id: "critic" } : undefined },
     sessionManager: { getBranch: () => entries, getSessionId: () => "session-test" },
-    ui: {
-      notify: (message, kind) => notifications.push({ message, kind }), setStatus: () => {}, setWidget: (_key, content) => { widget = content; },
-      select: async (title, options) => { dialogs.push({ title, options }); return pick(options); },
-    },
+    ui: { notify: (message, kind) => notifications.push({ message, kind }), setStatus: (_key, value) => { status = value; } },
     abort: () => { aborted = true; }, hasPendingMessages: () => pending, waitForIdle: async () => {},
   };
   const api: HostAPI = {
@@ -41,27 +36,28 @@ function mockHost() {
   };
   deepResearch(api);
   return {
-    ctx, entries, tools, commands, notifications, prompts, dialogs,
-    /** Answers later permission dialogs with the first option matching `pattern`, or dismisses them. */
-    answer: (pattern: RegExp | undefined) => { pick = options => pattern && options.find(o => pattern.test(o)); },
+    ctx, entries, tools, commands, notifications, prompts,
     state: () => restore(entries),
     setPending: (v: boolean) => { pending = v; },
     failPersist: () => { failPersist = true; },
     wasAborted: () => aborted,
-    widget: () => widget,
+    status: () => status,
     command: (args: string) => commands.get("deep-research")!.handler(args, ctx),
     emit: <K extends keyof Events>(name: K, event: Events[K]) => handlers.get(name)?.(event, ctx),
     emitAs: <K extends keyof Events>(agent: HostContext["agent"], name: K, event: Events[K]) => handlers.get(name)?.(event, { ...ctx, agent }),
     call: (input: unknown, id = "call-research") => tools.get("deep_research")!.execute(id, input, undefined, undefined, ctx),
-    stop: (turn_id: number, signal = new AbortController().signal) => handlers.get("session_stop")!({ turn_id, signal, session_id: "session-test" }, ctx) as { continue?: boolean; additionalContext?: string } | undefined,
+    /** `answer` is the text of the final assistant message, as the host reports it at stop. */
+    stop: (turn_id: number, signal = new AbortController().signal, answer?: string) => handlers.get("session_stop")!({ turn_id, signal, session_id: "session-test",
+      ...(answer === undefined ? {} : { last_assistant_message: { role: "assistant", content: [{ type: "text", text: answer }] } }) }, ctx) as { continue?: boolean; additionalContext?: string } | undefined,
     cleanup: () => rmSync(ctx.cwd, { recursive: true, force: true }),
   };
 }
+type MockHost = ReturnType<typeof mockHost>;
 interface PlanHost { entries: SessionEntry[]; call(input: unknown, id?: string): Promise<{ isError?: boolean }> }
 async function plan(h: PlanHost, notes = "Compare the required claims.\nRead primary documentation.\nCheck disagreements in the sources.") {
   assert.equal((await h.call({ op: "notes", notes }, `plan-${h.entries.length}`)).isError, undefined);
 }
-async function source(h: ReturnType<typeof mockHost>, id = "read-source", output = "Primary documentation at https://example.org/paper") {
+async function source(h: MockHost, id = "read-source", output = "Primary documentation at https://example.org/paper") {
   assert.equal(h.emit("tool_call", { toolName: "read", toolCallId: id, input: { path: "https://example.org/paper" } }), undefined);
   h.emit("tool_result", { toolName: "read", toolCallId: id, input: { path: "https://example.org/paper" }, content: [{ type: "text", text: output }], isError: false });
   return h.call({ op: "evidence", evidence: { source: "web", title: "Primary source", claim: "A supports X", summary: "Confirmed in source", locator: "https://example.org/paper", receiptId: id, stance: "supports" } }, `evidence-${id}`);
@@ -87,7 +83,6 @@ test("start, real adapter receipt capture, evidence, verdict, status and explici
     assert.equal((await source(h)).isError, undefined);
     assert.equal("next" in JSON.parse((await h.call({ op: "read", view: "summary" })).content[0]!.text), false);
     assert.equal("next" in JSON.parse((await h.call({ op: "read" })).content[0]!.text), false);
-    assert.deepEqual(h.widget(), ["E1 supports · Primary source"]);
     assert.equal((await h.call({ op: "verdict", verdict: VERDICT }, "verdict-1")).isError, undefined);
     assert.equal(h.state().mission!.phase, "completed"); assert.equal(h.stop(1), undefined);
     assert.equal(existsSync(join(h.ctx.cwd, ".omp")), false);
@@ -106,29 +101,16 @@ test("native autoresearch and arbitrary product tools are untouched when no miss
   const h = mockHost(); try { assert.equal(h.emit("tool_call", { toolName: "write", toolCallId: "w1", input: {} }), undefined); }
   finally { h.cleanup(); }
 });
-test("a tool-started mission captures evidence and completes without a slash command", async () => {
+test("a plain-language request cannot open a mission through the tool, and no tool is restricted", async () => {
   const h = mockHost(); try {
     const start = await h.call({ op: "start", mission: {
       objective: "Compare A and B using inspected sources", mode: "mixed", constraints: [], deliverables: ["Comparison"],
-    } }, "natural-start");
-    assert.equal(start.isError, undefined);
-    const unplanned = h.emit("tool_call", { toolName: "web_search", toolCallId: "unplanned-search", input: {} });
-    assert.ok(unplanned && typeof unplanned === "object" && "block" in unplanned && unplanned.block === true);
-    const m = h.state().mission!;
-    assert.equal(m.phase, "active"); assert.equal(m.primaryModel, "test/main");
-    for (const toolName of ["bash", "eval", "write"]) {
-      const blocked = h.emit("tool_call", { toolName, toolCallId: `denied-${toolName}`, input: {
-        command: "bash autoresearch.sh", path: "autoresearch.sh", code: "1+1",
-      } });
-      assert.ok(blocked && typeof blocked === "object" && "block" in blocked && blocked.block === true);
-    }
-    await plan(h);
-    assert.equal((await source(h)).isError, undefined);
-    assert.equal((await h.call({ op: "verdict", verdict: VERDICT }, "natural-verdict")).isError, undefined);
-    assert.equal(h.state().mission!.phase, "completed");
-    assert.equal(h.state().mission!.evidence[0]!.receiptId, "read-source");
-    assert.equal(h.stop(1), undefined);
-    assert.equal(h.prompts.length, 0);
+    } }, "plain-request");
+    assert.equal(start.isError, true); assert.match(start.content[0]!.text, /research directly with your ordinary tools/);
+    assert.equal(h.state().mission, undefined); assert.equal(h.entries.length, 0); assert.equal(h.status(), undefined);
+    for (const toolName of ["web_search", "read", "task", "bash", "eval", "write", "duet_delegate"])
+      assert.equal(h.emit("tool_call", { toolName, toolCallId: `free-${toolName}`, input: { command: "git log", path: "notes.md", code: "1+1" } }), undefined, toolName);
+    assert.equal(h.stop(1), undefined); assert.equal(h.prompts.length, 0); assert.equal(h.notifications.length, 0);
   } finally { h.cleanup(); }
 });
 test("parent acquisition budget blocks new searches but allows verdict recording", async () => {
@@ -188,18 +170,18 @@ test("agent error pauses; host retries marked willContinue do not", async () => 
     assert.equal(h.state().mission!.phase, "paused");
   } finally { h.cleanup(); }
 });
-test("paused mission widgets show their reason and recovery commands in every mode", async () => {
-  for (const mode of ["web", "data", "mixed"]) {
-    const h = mockHost(); try {
-      await h.command(`--mode ${mode} Inspect sources`); assert.equal(h.widget(), undefined);
-      h.emit("agent_end", { messages: [{ role: "assistant", stopReason: "error" }], willContinue: false });
-      const lines = h.widget()!;
-      assert.ok(lines[0]!.includes(h.state().mission!.pauseReason!));
-      assert.ok(lines[1]!.includes("/deep-research resume")); assert.ok(lines[1]!.includes("/deep-research export"));
-      await h.command("resume"); assert.equal(h.widget(), undefined);
-      await h.command("cancel"); assert.equal(h.widget(), undefined);
-    } finally { h.cleanup(); }
-  }
+test("a mission shows no status line and no routine notification; only states that wait for the user do", async () => {
+  const h = mockHost(); try {
+    await h.command("Compare A and B"); assert.match(h.status()!, /intake open/);
+    assert.equal((await h.call({ op: "start", mission: { objective: "Compare A and B", mode: "web", constraints: [], deliverables: [] } })).isError, undefined);
+    assert.equal(h.status(), undefined);
+    const quiet = h.notifications.length;
+    await plan(h); await source(h);
+    assert.equal((await h.call({ op: "verdict", verdict: { ...VERDICT, disposition: "inconclusive" } }, "verdict-1")).isError, undefined);
+    assert.equal(h.state().mission!.phase, "paused"); assert.equal(h.status(), undefined); assert.equal(h.notifications.length, quiet);
+    h.entries.push({ type: "custom", customType: ENTRY_TYPE, data: { schemaVersion: 2 } }); h.emit("session_switch", {});
+    assert.match(h.status()!, /unreadable/);
+  } finally { h.cleanup(); }
 });
 test("source text is not promoted into the system prompt", async () => {
   const h = mockHost(); try {
@@ -225,7 +207,6 @@ test("persistence failures are surfaced and never reported as saved", async () =
   const h = mockHost(); try {
     await h.command("--mode web Inspect sources"); h.failPersist(); const r = await h.call({ op: "notes", notes: "Should fail" });
     assert.equal(r.isError, true); assert.match(r.content[0]!.text, /disk unavailable/); assert.equal(h.state().mission!.notes, "");
-    assert.equal(h.notifications.some(n => n.message.startsWith("Research plan:\n")), false);
   } finally { h.cleanup(); }
 });
 test("unavailable critic fails before creating a mission and never substitutes models", async () => {
@@ -339,7 +320,9 @@ test("grep matches on a URL remain leads and cannot back web evidence", async ()
 test("an intake blocks research tools until the agent starts the clarified mission", async () => {
   const h = mockHost(); try {
     await h.command("--max-tools 3 Compare A and B");
-    assert.equal(h.state().mission, undefined); assert.match(h.prompts[0]!.content, /clarify the goal, constraints, deliverables and the mission mode/);
+    assert.equal(h.state().mission, undefined); assert.match(h.prompts[0]!.content, /Settle the objective, constraints, deliverables and the mission mode/);
+    assert.equal(h.emit("tool_call", { toolName: "read", toolCallId: "protocol", input: { path: "skill://deep-research/mission.md" } }), undefined);
+    assert.match(JSON.stringify(h.emit("tool_call", { toolName: "read", toolCallId: "source", input: { path: "notes.md" } })), /"block":true/);
     assert.match(JSON.stringify(h.emit("tool_call", { toolName: "web_search", toolCallId: "early", input: {} })), /"block":true/);
     assert.equal(h.emit("tool_call", { toolName: "ask", toolCallId: "q", input: {} }), undefined);
     assert.equal(h.stop(1), undefined);
@@ -370,7 +353,7 @@ test("main-session usage from message_end enforces token budgets at the next acq
     assert.equal(h.stop(1), undefined); assert.equal(h.state().mission!.phase, "paused");
   } finally { h.cleanup(); }
 });
-test("active data widgets show recent evidence and harness runs within ten lines; paused widgets retain runs", async () => {
+test("harness runs are logged from observed output and listed by the runs command", async () => {
   const h = mockHost(); try {
     await h.command("--mode data --harness --metric ms --direction lower Benchmark");
     await plan(h);
@@ -378,18 +361,14 @@ test("active data widgets show recent evidence and harness runs within ten lines
     h.emit("tool_call", { toolName: "bash", toolCallId: "b1", input });
     h.emit("tool_result", { toolName: "bash", toolCallId: "b1", input, isError: false, content: [{ type: "text", text: "ASI cache=cold\nMETRIC ms=12" }] });
     assert.equal((await h.call({ op: "run", run: { label: "baseline", hypothesis: "h", receiptId: "b1" } })).isError, undefined);
-    assert.match(h.widget()!.join("\n"), /R1 +baseline +12/);
     assert.deepEqual(h.state().mission!.runs[0]!.asi, { cache: "cold" });
-    for (let i = 1; i <= 4; i++) assert.equal((await h.call({ op: "evidence", evidence: { source: "experiment", title: `Run finding ${i}`, claim: `Observed fact ${i}`, summary: "Measured baseline", locator: "local://baseline", receiptId: "b1", stance: "supports" } }, `finding-${i}`)).isError, undefined);
-    for (let i = 2; i <= 7; i++) {
-      h.emit("tool_call", { toolName: "bash", toolCallId: `b${i}`, input });
-      h.emit("tool_result", { toolName: "bash", toolCallId: `b${i}`, input, isError: false, content: [{ type: "text", text: `METRIC ms=${11 + i}` }] });
-      assert.equal((await h.call({ op: "run", run: { label: `candidate ${i}`, hypothesis: "h", receiptId: `b${i}` } }, `run-${i}`)).isError, undefined);
-    }
-    assert.deepEqual(h.widget()!.slice(0, 3), ["E4 supports · Run finding 4", "E3 supports · Run finding 3", "E2 supports · Run finding 2"]);
-    assert.ok(h.widget()!.length <= 10); assert.doesNotMatch(h.widget()!.join("\n"), /\bR1\b|\bR2\b/); assert.match(h.widget()!.join("\n"), /R7/);
-    await h.command("pause");
-    assert.ok(h.widget()![0]!.includes(h.state().mission!.pauseReason!)); assert.match(h.widget()!.join("\n"), /R2 +discard +13/); assert.ok(h.widget()!.length <= 10);
+    assert.equal((await h.call({ op: "evidence", evidence: { source: "experiment", title: "Run finding", claim: "Observed fact", summary: "Measured baseline", locator: "local://baseline", receiptId: "b1", stance: "supports" } }, "finding")).isError, undefined);
+    h.emit("tool_call", { toolName: "bash", toolCallId: "b2", input });
+    h.emit("tool_result", { toolName: "bash", toolCallId: "b2", input, isError: false, content: [{ type: "text", text: "METRIC ms=13" }] });
+    assert.equal((await h.call({ op: "run", run: { label: "candidate", hypothesis: "h", receiptId: "b2" } }, "run-2")).isError, undefined);
+    await h.command("runs");
+    const table = h.notifications.at(-1)!.message;
+    assert.match(table, /R1 +baseline +12/); assert.match(table, /R2 +discard +13/);
   } finally { h.cleanup(); }
 });
 test("an unreadable ledger fails closed until the operator resets it", async () => {
@@ -450,46 +429,42 @@ test("consent is not granted when persistence fails or a subagent invokes the co
     assert.equal((h.emit("tool_call", { toolName: "bash", toolCallId: "still-denied", input: { command: "bash autoresearch.sh" } }) as { block: boolean }).block, true);
   } finally { h.cleanup(); }
 });
-test("starting or resuming a data/mixed mission without consent asks the operator, never in web or with flags", async () => {
-  const gate = (h: ReturnType<typeof mockHost>, command: string) =>
+test("execution stays off until a start flag or the allow command turns it on; the user is told how, not asked", async () => {
+  const gate = (h: MockHost, command: string) =>
     (h.emit("tool_call", { toolName: "bash", toolCallId: `bash-${h.entries.length}`, input: { command } }) as { block?: boolean } | undefined)?.block;
-  for (const args of ["--mode web Inspect sources", "--mode data --harness Benchmark", "--mode mixed --allow-exec Benchmark"]) {
-    const h = mockHost(); try {
-      await h.command(args); assert.equal(h.dialogs.length, 0, args);
-    } finally { h.cleanup(); }
-  }
+  const told = (h: MockHost) => h.notifications.some(n => /\/deep-research allow harness/.test(n.message));
   const h = mockHost(); try {
-    h.answer(/any bash\/eval/);
-    await h.command("--mode data Benchmark");
-    assert.equal(h.dialogs.length, 1); assert.equal(h.state().mission!.allowExec, true);
+    await h.command("--mode mixed Benchmark");
+    const m = h.state().mission!;
+    assert.equal(m.allowExec || m.allowHarness, false); assert.equal(told(h), true);
+    assert.match(h.prompts[0]!.content, /Execution is disabled/);
     await plan(h);
-    assert.equal(gate(h, "echo arbitrary"), undefined);
-    assert.equal(h.prompts.length, 1); assert.doesNotMatch(h.prompts[0]!.content, /Execution is disabled/);
+    assert.equal(gate(h, "bash autoresearch.sh"), true);
+    await h.command("pause"); await h.command("allow harness"); await h.command("resume");
+    assert.equal(h.state().mission!.allowHarness, true); assert.doesNotMatch(h.prompts[1]!.content, /Execution is disabled/);
+    await plan(h);
+    assert.equal(gate(h, "bash autoresearch.sh"), undefined); assert.equal(gate(h, "echo arbitrary"), true);
   } finally { h.cleanup(); }
-  const dismissed = mockHost(); try {
-    await dismissed.command("--mode mixed Benchmark");
-    const m = dismissed.state().mission!;
-    assert.equal(dismissed.dialogs.length, 1); assert.equal(m.allowExec || m.allowHarness, false);
-    assert.equal(gate(dismissed, "bash autoresearch.sh"), true);
-    assert.ok(!dismissed.notifications.some(n => /Execution is disabled/.test(n.message)), "the operator already chose");
-    await dismissed.command("pause"); dismissed.answer(/autoresearch\.sh/);
-    await dismissed.command("resume");
-    assert.equal(dismissed.dialogs.length, 2); assert.equal(dismissed.state().mission!.allowHarness, true);
-    await plan(dismissed);
-    assert.equal(gate(dismissed, "bash autoresearch.sh"), undefined); assert.equal(gate(dismissed, "echo arbitrary"), true);
-  } finally { dismissed.cleanup(); }
-  const natural = mockHost(); try {
-    natural.answer(/autoresearch\.sh/);
-    const start = await natural.call({ op: "start", mission: { objective: "Benchmark A and B", mode: "mixed", constraints: [], deliverables: ["Table"] } });
-    assert.equal(start.isError, undefined); assert.equal(natural.dialogs.length, 1);
-    assert.equal(natural.state().mission!.allowHarness, true);
-    assert.match(start.content[0]!.text, /"allowHarness": true/); assert.doesNotMatch(start.content[0]!.text, /Execution is disabled/);
-  } finally { natural.cleanup(); }
-  const headless = mockHost(); try {
-    headless.ctx.hasUI = false; headless.ctx.mode = "rpc"; headless.answer(/any bash\/eval/);
-    await headless.command("--mode data Benchmark");
-    assert.equal(headless.dialogs.length, 0); assert.equal(headless.state().mission!.allowExec, false);
-  } finally { headless.cleanup(); }
+  for (const args of ["--mode web Inspect sources", "--mode data --harness Benchmark", "--mode mixed --allow-exec Benchmark"]) {
+    const flagged = mockHost(); try {
+      await flagged.command(args);
+      assert.equal(told(flagged), false, args); assert.doesNotMatch(flagged.prompts[0]!.content, /Execution is disabled/, args);
+    } finally { flagged.cleanup(); }
+  }
+});
+test("public delegation kinds pass outside data mode; code delegation and data missions block them", async () => {
+  const gate = (h: MockHost, kind: string) =>
+    h.emit("tool_call", { toolName: "duet_delegate", toolCallId: `duet-${kind}`, input: { kind, brief: "A public question" } }) as { block?: boolean; reason?: string } | undefined;
+  const web = mockHost(); try {
+    await web.command("--mode web Inspect sources"); await plan(web);
+    for (const kind of ["research", "review", "task"]) assert.equal(gate(web, kind), undefined, kind);
+    assert.equal(web.state().mission!.pass.toolCalls.length, 3);
+    assert.match(gate(web, "code")!.reason!, /code delegation is blocked/);
+  } finally { web.cleanup(); }
+  const data = mockHost(); try {
+    await data.command("--mode data Inspect local results"); await plan(data);
+    assert.match(gate(data, "research")!.reason!, /Data-only mission/);
+  } finally { data.cleanup(); }
 });
 test("without UI, command output goes to stderr and intake is refused", async () => {
   const h = mockHost(); const writes: string[] = []; const original = process.stderr.write;
@@ -561,34 +536,38 @@ test("scouts spawned by an active mission obey its mode, report usage, and stop 
     assert.equal(h.emitAs(later, "tool_call", { toolName: "web_search", toolCallId: "c4", input: {} }), undefined);
   } finally { h.cleanup(); }
 });
-test("the first saved plan notifies once and later notes in the pass stay silent", async () => {
+test("saving the plan unlocks acquisition without a notification; reading a skill needs no plan and costs the mission nothing", async () => {
   const h = mockHost(); try {
     await h.command("--mode web Inspect sources");
+    const quiet = h.notifications.length;
+    const protocol = { toolName: "read", toolCallId: "protocol", input: { path: "skill://deep-research/mission.md" } };
+    assert.equal(h.emit("tool_call", protocol), undefined);
+    h.emit("tool_result", { ...protocol, content: [{ type: "text", text: "Mission protocol" }], isError: false });
+    const before = h.state().mission!;
+    assert.equal(before.pass.toolCalls.length, 0); assert.equal(before.receipts.length, 0); assert.equal(before.pass.deadlineAt, undefined);
     const notes = "Check the claim.\nRead the official source.\nCompare a second source.";
-    const count = h.notifications.length;
-    const saved = await h.call({ op: "notes", notes }, "first-plan");
-    assert.equal(saved.isError, undefined);
     assert.equal((await h.call({ op: "notes", notes }, "first-plan")).isError, undefined);
-    assert.deepEqual(h.notifications.slice(count), [{ message: `Research plan:\n${notes}`, kind: "info" }]);
     assert.equal(h.state().mission!.notes, notes);
-    await plan(h, "Refine the questions before reading.");
-    assert.equal(h.notifications.length, count + 1);
     await source(h);
+    assert.notEqual(h.state().mission!.pass.deadlineAt, undefined);
     await plan(h, "The source confirms the claim. Check the remaining question.");
-    assert.equal(h.notifications.length, count + 1);
     assert.equal(h.state().mission!.notes, "The source confirms the claim. Check the remaining question.");
+    assert.equal(h.notifications.length, quiet);
   } finally { h.cleanup(); }
 });
-test("plan notifications truncate at 800 characters without truncating saved notes", async () => {
-  for (const length of [800, 801]) {
-    const h = mockHost(); try {
-      await h.command("--mode web Inspect sources");
-      const notes = "x".repeat(length);
-      await plan(h, notes);
-      assert.equal(h.notifications.at(-1)!.message, `Research plan:\n${"x".repeat(800)}${length > 800 ? "…" : ""}`);
-      assert.equal(h.state().mission!.notes, notes);
-    } finally { h.cleanup(); }
-  }
+test("time spent before the first source does not consume the pass: the first batch after a long wait runs", async t => {
+  // The reported session: the mission was created, 20 minutes 23 seconds passed before the first acquisition, and every call in it was refused.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-25T04:55:10.000Z") });
+  const h = mockHost(); try {
+    await h.command("--mode mixed Diagnose the feature and compare it with similar products");
+    await plan(h);
+    t.mock.timers.setTime(Date.parse("2026-12-25T05:15:33.000Z"));
+    const batch: [string, Record<string, unknown>][] = [["task", { context: "c", tasks: [{ agent: "scout", task: "q" }] }], ["read", { path: "requirements.md" }], ["grep", { pattern: "family", path: "docs" }]];
+    for (const [toolName, input] of batch) assert.equal(h.emit("tool_call", { toolName, toolCallId: `first-${toolName}`, input }), undefined, toolName);
+    assert.equal(h.state().mission!.pass.deadlineAt, "2026-12-25T05:35:33.000Z");
+    t.mock.timers.setTime(Date.parse("2026-12-25T05:35:33.000Z"));
+    assert.match(JSON.stringify(h.emit("tool_call", { toolName: "read", toolCallId: "late", input: { path: "design.md" } })), /wall-clock budget exhausted/);
+  } finally { h.cleanup(); }
 });
 test("children can acquire sources before the parent records a plan", async () => {
   const h = mockHost(); try {
@@ -601,14 +580,14 @@ test("children can acquire sources before the parent records a plan", async () =
     assert.equal(h.state().mission!.pass.toolCalls.length, 0);
   } finally { h.cleanup(); }
 });
-test("an acquisition batched with the plan notes call is not blocked and the plan is still shown", async () => {
+test("an acquisition batched with the plan notes call is not blocked", async () => {
   const h = mockHost(); try {
     await h.command("--mode web Inspect sources");
     assert.equal(h.emit("tool_call", { toolName: "deep_research", toolCallId: "batched-plan", input: { op: "notes", notes: "Read the official source." } }), undefined);
     assert.equal(h.emit("tool_call", { toolName: "read", toolCallId: "batched-read", input: { path: "https://example.org/paper" } }), undefined);
     assert.deepEqual(h.state().mission!.pass.toolCalls, ["batched-read"]);
     await h.call({ op: "notes", notes: "Read the official source." }, "batched-plan");
-    assert.equal(h.notifications.at(-1)!.message, "Research plan:\nRead the official source.");
+    assert.equal(h.state().mission!.notes, "Read the official source.");
   } finally { h.cleanup(); }
 });
 test("legacy mid-pass ledgers without a planned flag keep acquiring", async () => {
@@ -623,4 +602,83 @@ test("legacy mid-pass ledgers without a planned flag keep acquiring", async () =
     assert.equal(h.emit("tool_call", { toolName: "read", toolCallId: "next-read", input: { path: "https://example.org/paper" } }), undefined);
     assert.deepEqual(h.state().mission!.pass.toolCalls, ["legacy-read", "next-read"]);
   } finally { h.cleanup(); }
+});
+
+/** A successful tool result in the main session. */
+function ran(h: MockHost, toolName: string, input: Record<string, unknown>, details?: unknown) {
+  h.emit("tool_result", { toolName, toolCallId: `${toolName}-${JSON.stringify(input)}`, input, content: [{ type: "text", text: "ok" }], isError: false, ...(details === undefined ? {} : { details }) });
+}
+const request = (h: MockHost) => h.emit("before_agent_start", { prompt: "Research this", systemPrompt: ["BASE"] });
+const SKILL = { path: "skill://deep-research" };
+
+test("ordinary research: cited addresses the session never fetched get one advisory request, and nothing else is gated", async () => {
+  const h = mockHost(); try {
+    request(h); ran(h, "read", SKILL); ran(h, "web_search", { query: "example comparison" });
+    ran(h, "read", { path: "https://example.org/opened:10-40" });
+    ran(h, "read", { path: "https://moved.example.org/old" }, { url: "https://moved.example.org/old", finalUrl: "https://example.net/new" });
+    ran(h, "bash", { command: "curl -s 'https://api.example.org/v1/items?id=7' | jq ." });
+    const answer = "A is the better fit. [Docs](https://example.org/opened#pricing) and <http://www.example.net/new/> agree; the API lists it (https://api.example.org/v1/items?id=7). "
+      + "Reviews: [one I only saw in results](https://example.com/from-search-result), and https://example.com/invented?page=2.";
+    const asked = h.stop(1, undefined, answer)!;
+    assert.equal(asked.continue, true); assert.match(asked.additionalContext!, /2 addresses your answer cites/);
+    assert.ok(asked.additionalContext!.includes("- https://example.com/from-search-result\n- https://example.com/invented?page=2\n"));
+    for (const fetched of ["example.org/opened", "example.net/new", "api.example.org"]) assert.ok(!asked.additionalContext!.includes(`//${fetched}`), fetched);
+    // The agent opens one page and answers again: this request is not checked a second time, whatever it still cites.
+    ran(h, "read", { path: "https://example.com/from-search-result" });
+    assert.equal(h.stop(2, undefined, answer), undefined);
+    assert.equal(h.state().mission, undefined); assert.equal(h.status(), undefined); assert.equal(h.notifications.length, 0);
+  } finally { h.cleanup(); }
+});
+test("the citation check needs the skill in the session and research in the request, and yields to queued messages and interrupted turns", async () => {
+  const cited = "See https://example.com/never-opened for details.";
+  const unarmed = mockHost(); try {
+    request(unarmed); ran(unarmed, "web_search", { query: "x" });
+    assert.equal(unarmed.stop(1, undefined, cited), undefined); assert.equal(unarmed.entries.length, 0);
+  } finally { unarmed.cleanup(); }
+  const h = mockHost(); try {
+    request(h); ran(h, "read", SKILL);
+    // Addresses in code are pointers or examples; local services are not publications.
+    assert.equal(h.stop(1, undefined, "Not opened: `https://example.com/pointer`.\n```\ncurl https://example.com/in-a-block\n```\nRunning at http://localhost:5173/app and http://10.0.0.5/admin."), undefined);
+    request(h);
+    assert.equal(h.stop(2, undefined, cited), undefined, "a later request without research is not checked");
+    request(h); ran(h, "web_search", { query: "x" });
+    h.setPending(true); assert.equal(h.stop(3, undefined, cited), undefined, "a queued user message goes first");
+    h.setPending(false);
+    const interrupted = new AbortController(); interrupted.abort();
+    assert.equal(h.stop(4, interrupted.signal, cited), undefined);
+    assert.equal(h.stop(5, undefined, cited)!.continue, true);
+  } finally { h.cleanup(); }
+});
+test("subagent reads count for the session that spawned them; failed reads and a subagent's own skill read do not", async () => {
+  const h = mockHost(); try {
+    const scout = { kind: "sub" as const, id: "Scout-cite", parentId: h.ctx.agent.id };
+    const nested = { kind: "sub" as const, id: "Scout-nested", parentId: scout.id };
+    const read = (path: string, isError = false) => ({ toolName: "read", toolCallId: path, input: { path }, content: [{ type: "text", text: "page" }], isError });
+    request(h);
+    h.emitAs(scout, "tool_result", read("skill://deep-research"));
+    ran(h, "web_search", { query: "x" });
+    assert.equal(h.stop(1, undefined, "See https://example.org/anything."), undefined, "a subagent reading the skill arms nothing");
+    request(h); ran(h, "read", SKILL);
+    h.emitAs(scout, "tool_result", read("https://example.org/scouted"));
+    h.emitAs(nested, "tool_result", read("https://example.org/nested"));
+    h.emit("tool_result", read("https://example.org/failed", true));
+    const asked = h.stop(2, undefined, "Sources: https://example.org/scouted, https://example.org/nested, https://example.org/failed.")!;
+    assert.match(asked.additionalContext!, /an address your answer cites/);
+    assert.ok(asked.additionalContext!.includes("- https://example.org/failed\n")); assert.ok(!asked.additionalContext!.includes("scouted")); assert.ok(!asked.additionalContext!.includes("nested"));
+  } finally { h.cleanup(); }
+});
+test("fetch records are saved once the skill is loaded, survive a restart and follow the active branch", async () => {
+  const h = mockHost(); const resumed = mockHost(); try {
+    request(h); ran(h, "read", { path: "https://example.org/before-the-skill" });
+    assert.equal(h.entries.length, 0, "a session that has not loaded the skill keeps no trace");
+    ran(h, "read", SKILL); ran(h, "read", { path: "https://example.org/after-the-skill" });
+    assert.equal(h.stop(1, undefined, "Both pages agree."), undefined);
+    assert.equal(h.entries.length, 2); assert.equal(h.state().mission, undefined);
+    resumed.entries.push(...structuredClone(h.entries)); resumed.emit("session_start", {});
+    request(resumed); ran(resumed, "web_search", { query: "follow-up" });
+    assert.equal(resumed.stop(1, undefined, "As before: https://example.org/before-the-skill and https://example.org/after-the-skill."), undefined);
+    resumed.entries.splice(0); resumed.emit("session_tree", {});
+    request(resumed); ran(resumed, "web_search", { query: "another branch" });
+    assert.equal(resumed.stop(2, undefined, "See https://example.org/unknown-here."), undefined, "a branch without the skill is not checked");
+  } finally { h.cleanup(); resumed.cleanup(); }
 });
