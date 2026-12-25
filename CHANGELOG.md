@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 — 2026-12-25
 
 - **Plain-language research is no longer a mission:** asking in ordinary words ("research…", "compare…", "look into…") now makes the agent research at once with its ordinary tools, guided by the rewritten skill. No mission is created, no mode or permission is asked, no budget applies and nothing is shown. The skill covers stating how the request was read, asking at most one question when the answer would change the research, matching effort to the question, opening pages before citing them, working alone unless parts are independent, checking decisive claims against the source before answering, and an answer-first format in plain words.
 - **Missions are opt-in:** only `/deep-research` opens a mission. `deep_research` `op:"start"` completes an intake that command opened and is refused without one, so the tool alone cannot open a mission. The mission protocol moved from the skill to `skill://deep-research/mission.md`.

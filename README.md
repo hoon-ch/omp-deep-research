@@ -2,7 +2,7 @@
 
 **Gajae Code의 autoresearch에서 착안한 Oh My Pi 전용 조사 확장입니다.** 웹과 로컬 파일에서 근거를 모아 구조화된 결론을 남깁니다. OMP 코어를 포크하지 않으며 기존 `/autoresearch` 명령을 변경하지 않습니다.
 
-> 버전 0.7.1입니다. 단위·어댑터 계약 테스트와 OMP 실제 실행 결과는 [VERIFICATION.md](docs/VERIFICATION.md)에 기록했습니다.
+> 버전 0.8.0입니다. 단위·어댑터 계약 테스트와 OMP 실제 실행 결과는 [VERIFICATION.md](docs/VERIFICATION.md)에 기록했습니다.
 
 조사 방식은 두 가지입니다. 말로 요청하면 에이전트가 스킬에 따라 바로 조사하고, `/deep-research` 명령은 근거 원장·예산·verdict를 남기는 미션을 엽니다.
 
@@ -35,11 +35,11 @@ Gajae의 스킬이나 CLI를 그대로 복사한 호환 레이어는 아닙니�
 OMP 18.6.1 이상이 필요합니다. 런타임 외부 의존성이 없어 빌드 없이 OMP 플러그인 관리자로 설치합니다. OMP는 git 플러그인을 `bun install`로 받으므로 `bun`이 `PATH`에 있어야 합니다(없으면 `Executable not found in $PATH: "bun"` 오류).
 
 ```bash
-omp plugin install github:hoon-ch/omp-deep-research#v0.7.1
+omp plugin install github:hoon-ch/omp-deep-research#v0.8.0
 omp plugin list            # omp-deep-research 확인
 ```
 
-설치할 때 OMP가 확장을 실제로 불러 초기화해 보고, 실패하면 설치를 되돌립니다. 새 버전은 새 태그로 다시 설치합니다(`#v0.7.1` 등). 태그 없이 `github:hoon-ch/omp-deep-research`로 설치하면 기본 브랜치를 따라가며 `omp plugin upgrade omp-deep-research`로 갱신합니다. 끄거나 지우려면 `omp plugin disable|uninstall omp-deep-research`를 씁니다. 설치·업그레이드 후에는 열린 `omp` 세션을 다시 시작해야 반영됩니다.
+설치할 때 OMP가 확장을 실제로 불러 초기화해 보고, 실패하면 설치를 되돌립니다. 새 버전은 새 태그로 다시 설치합니다(`#v0.8.0` 등). 태그 없이 `github:hoon-ch/omp-deep-research`로 설치하면 기본 브랜치를 따라가며 `omp plugin upgrade omp-deep-research`로 갱신합니다. 끄거나 지우려면 `omp plugin disable|uninstall omp-deep-research`를 씁니다. 설치·업그레이드 후에는 열린 `omp` 세션을 다시 시작해야 반영됩니다.
 
 0.7.x에서 올리면 미션의 실험 실행(`--harness`, `--allow-exec`, `allow`, `deny`, `runs`, `--metric`), critic(`--critic`), 명세 파일 시작(`--spec`)이 없어집니다. 예전 세션의 원장은 그대로 읽히고, 없어진 기능의 기록은 재생할 때 건너뜁니다. 반대로 0.8.0에서 미션을 만든 세션은 0.7.x가 읽지 못하므로, 되돌린 뒤 그 세션에서는 `/deep-research reset-ledger`를 실행해야 합니다.
 
