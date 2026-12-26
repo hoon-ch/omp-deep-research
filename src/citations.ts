@@ -76,13 +76,15 @@ export function citedUrls(markdown: string): string[] {
 }
 /**
  * Cited URLs with no fetch on record, one per page. Text glued to a bare URL (a Korean particle, an ellipsis) does not
- * make it another page.
+ * make it another page, and neither does the `.md` address where documentation sites serve the same page as Markdown.
  */
 export function unfetched(cited: readonly string[], fetched: ReadonlySet<string>): string[] {
   const missing = new Map<string, string>();
   for (const url of cited) {
     const keys = [url, trim(url.replace(/[^\x00-\x7f]+$/, ""))].map(urlKey).filter(key => key !== undefined);
-    if (keys[0] !== undefined && !missing.has(keys[0]) && !keys.some(key => fetched.has(key))) missing.set(keys[0], url);
+    // Only a path takes or loses the suffix: in `example.md` it is the country domain.
+    const known = keys.some(key => fetched.has(key) || fetched.has(key.replace(/^([^/?]+\/[^?]+)\.md(?=\?|$)/, "$1")) || fetched.has(key.replace(/^[^/?]+\/[^?]+/, "$&.md")));
+    if (keys[0] !== undefined && !missing.has(keys[0]) && !known) missing.set(keys[0], url);
   }
   return [...missing.values()];
 }

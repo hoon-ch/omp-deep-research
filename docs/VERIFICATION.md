@@ -5,6 +5,32 @@
 This is a record of verification, not a production-readiness claim.
 Published [v0.8.0](https://github.com/hoon-ch/omp-deep-research/releases/tag/v0.8.0) at commit `0b46410`. GitHub Actions passed for [the release tag](https://github.com/hoon-ch/omp-deep-research/actions/runs/51752247848) and [main](https://github.com/hoon-ch/omp-deep-research/actions/runs/51752245464). Release checkout `npm run verify` passed (118 tests); `npm pack --dry-run` completed as `omp-deep-research-0.8.0.tgz` (22 files).
 
+## 0.8.1: four skill rules and Markdown addresses in the citation check (2026-12-26)
+
+- `npm run check` and `npm test`: TypeScript check and **119 tests passed** on Linux with Node.js 24.24.0. The new test covers a page fetched at `/guide.md` and cited at `/guide` and the reverse, a query after the suffix, a Korean particle glued to the link, and the addresses that must still be reported: `.html`, `.mdx`, another query, a path below the `.md` file, and `example.org` against the host `example.org.md`.
+- Live check of the false alarm, Claude Opus 5.6 (high), OMP 19.8.14, three runs each: asked to read a documentation page at its `.md` address and link the ordinary one, 0.8.0 raised the citation check in all three runs and this version in none.
+
+### Skill wording, before and after
+
+266 scored runs in `omp --mode rpc`, no other extension or skill loaded, long-term memory off, disposable workspaces with neutral names, both versions in one shuffled queue unless noted. Models: Claude Opus 5.6 (high) and GPT-6 Luna (medium). The scorer is deterministic (final line, share of untouched sentences at 95% similarity or more, cited addresses, constraint words in scout briefs) and was written before the first round. Every run finished, read the skill and reported no error.
+
+The wording changed twice between rounds, so rounds two and three used fresh runs of 0.8.0. The rows on changing an answer and on six questions ran before the last edit, which touched only the sentence on suspected causes. Between rounds one and two the scorer changed once: table rows no longer count as untouched text, because a new column changes them.
+
+| Case | 0.8.0 | This version | Reading |
+|---|---|---|---|
+| Change one price and show the whole answer again (local files), Luna: untouched sentences kept | 0.20 (n=8) | 0.72 (n=7) | Better; exact permutation p = 0.008. The first wording ("keep the rest as it was") gave 0.38, p = 0.35. One more run had no untouched sentence outside tables to score |
+| Add a setting to one database and show the whole answer again (web), Luna: same measure | 0.54 (n=8) | 0.59 (n=8) | No difference shown, p = 0.69 |
+| Both change cases, Opus | 0.97 and 0.94 (n=4) | 0.97 and 1.00 (n=4) | Already near the ceiling. This version ran in a later round |
+| A wrong suspected cause among 500 untitled records, Luna: true cause named | 2 of 12 | 4 of 12 | Not distinguishable from chance. An earlier wording without "what else would explain the facts" gave 2 of 6 against 2 of 6 |
+| The same case, Opus | 6 of 6 | 3 of 3 | Ceiling |
+| Two easy wrong suspicions and one correct suspicion, both models | all correct | all correct | Ceiling; a correct suspicion was still confirmed. The two easy ones ran with the first wording only |
+| Two scouts with three constraints: constraint words in the briefs, both models | 1.00 (n=8) | 0.99 (n=8) | Ceiling |
+| Six questions, one with no answer in the files, both models | all parts answered or named as missing | the same | Ceiling. Luna read every unrelated log in some runs of both versions |
+
+Time, tool calls and output tokens showed no consistent change. In short: the rule for changing an earlier answer has a measured benefit on one model and one case; the other three rules showed neither benefit nor harm.
+
+Not run: other models, English requests, real user sessions, a second independent wrong-cause problem, and the scout case after the last wording change (its sentence did not change).
+
 ## 0.8.0: research without a mission and read-only missions (2026-12-25)
 
 Two changes, verified in turn: research without a mission (`33a628e`, `120fd1d`, `7df5fd0`), then missions that only read (`9efe2a7`).

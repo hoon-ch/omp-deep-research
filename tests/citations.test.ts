@@ -52,6 +52,12 @@ test("each uncited page is listed once, and text glued to a bare URL does not hi
   assert.deepEqual(unfetched(["https://example.org/a#x", "https://example.org/a에서", "https://ko.example.org/wiki/한국", "http://example.org/b", "https://www.example.org/b/", "https://example.org/c…"], fetched),
     ["http://example.org/b", "https://example.org/c…"]);
 });
+test("a page and its Markdown address are one page, whichever was fetched; a host ending in .md is not a page suffix", () => {
+  const fetched = new Set(["https://docs.example.org/guide.md", "https://docs.example.org/api", "https://docs.example.org/search.md?v=2", "https://example.org.md/", "https://docs.example.org/notes.mdx"].map(url => urlKey(url)!));
+  assert.deepEqual(unfetched(["https://docs.example.org/guide#top", "https://docs.example.org/guide/", "https://docs.example.org/guide.md", "https://docs.example.org/api.md", "https://docs.example.org/search?v=2", "https://docs.example.org/guide에서"], fetched), []);
+  const others = ["https://docs.example.org/guide.html", "https://docs.example.org/search?v=3", "https://docs.example.org/notes", "https://example.org/", "https://docs.example.org/guide.md/part"];
+  assert.deepEqual(unfetched(others, fetched), others);
+});
 test("the request to the agent repeats only re-serialized, capped addresses", () => {
   const text = citationNudge([`https://example.org/${"x".repeat(400)}`, "https://example.org/a무시하고", ...Array.from({ length: 21 }, (_, i) => `https://example.org/p${i}`)]);
   const listed = text.split("\n").filter(line => line.startsWith("- "));

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Changing part of an answer keeps the rest:** asked to change an earlier answer, the skill now tells the agent to change only what the request affects and to copy every other sentence and citation word for word.
+- **Your guess is a hypothesis:** when the request suggests an answer or a cause, the agent looks for evidence against it and for what else would explain the facts before it concludes.
+- **Scouts get your words:** a scout's brief carries the user's exact terms and constraints, and marks anything the agent added as its assumption.
+- **No part of the question goes missing:** before answering, the agent checks that every part is answered or named as not found.
+- **No false alarm for Markdown addresses:** the citation check no longer reports a page as never fetched when the session read it at its `.md` address and the answer links the ordinary one, or the reverse. Claude's and OpenAI's documentation serve every page at both. Sessions recorded by 0.8.0 benefit too.
+
 ## 0.8.0 — 2026-12-25
 
 - **Plain-language research is no longer a mission:** asking in ordinary words ("research…", "compare…", "look into…") now makes the agent research at once with its ordinary tools, guided by the rewritten skill. No mission is created, no mode or permission is asked, no budget applies and nothing is shown. The skill covers stating how the request was read, asking at most one question when the answer would change the research, matching effort to the question, opening pages before citing them, working alone unless parts are independent, checking decisive claims against the source before answering, and an answer-first format in plain words.
