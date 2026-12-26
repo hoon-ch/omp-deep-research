@@ -1,9 +1,9 @@
 # Verification record
 
-**Date:** 2026-12-25 · **Package:** `omp-deep-research@0.8.0`
+**Date:** 2026-12-26 · **Package:** `omp-deep-research@0.8.1`
 
 This is a record of verification, not a production-readiness claim.
-Published [v0.8.0](https://github.com/hoon-ch/omp-deep-research/releases/tag/v0.8.0) at commit `0b46410`. GitHub Actions passed for [the release tag](https://github.com/hoon-ch/omp-deep-research/actions/runs/51752247848) and [main](https://github.com/hoon-ch/omp-deep-research/actions/runs/51752245464). Release checkout `npm run verify` passed (118 tests); `npm pack --dry-run` completed as `omp-deep-research-0.8.0.tgz` (22 files).
+Published [v0.8.1](https://github.com/hoon-ch/omp-deep-research/releases/tag/v0.8.1) at commit `8950440`. GitHub Actions passed for [the release tag](https://github.com/hoon-ch/omp-deep-research/actions/runs/51885246829) and [main](https://github.com/hoon-ch/omp-deep-research/actions/runs/51885243904). Release checkout `npm run verify` passed (119 tests); `npm pack --dry-run` completed as `omp-deep-research-0.8.1.tgz` (22 files).
 
 ## 0.8.1: four skill rules and Markdown addresses in the citation check (2026-12-26)
 
@@ -30,6 +30,27 @@ The wording changed twice between rounds, so rounds two and three used fresh run
 Time, tool calls and output tokens showed no consistent change. In short: the rule for changing an earlier answer has a measured benefit on one model and one case; the other three rules showed neither benefit nor harm.
 
 Not run: other models, English requests, real user sessions, a second independent wrong-cause problem, and the scout case after the last wording change (its sentence did not change).
+
+### 0.8.1 deployment (2026-12-26)
+
+| Host | Installed version / OMP | Observed result |
+|---|---|---|
+| Development Mac (`nima-studio`) | Enabled 0.8.1 through the existing checkout link / 19.8.14 | Smoke below passed |
+| `nima-mbp` | Installed `github:hoon-ch/omp-deep-research#v0.8.1`, enabled 0.8.1 / 19.8.14 | `SKILL.md` and `src/citations.ts` match the release; smoke below passed |
+| `nimarchy` | Installed `github:hoon-ch/omp-deep-research#v0.8.1`, enabled 0.8.1 / 19.8.14 | Same files match; smoke below passed on the second attempt, see below |
+
+Smoke with automatic plugin loading, `omp --mode rpc`, the host's default model (Claude Opus 5.6), disposable workspaces and long-term memory off:
+
+| Session | Observed on all three hosts |
+|---|---|
+| Compare four vendors from local files, then change one price and show the whole answer again; the request names the skill | The price changed and 96 to 97% of the untouched sentences stayed, in 37 to 44 s |
+| Read a documentation page at its `.md` address and link the ordinary one; the request names the skill | Linked the ordinary address, two hosts with a fragment; no citation check raised |
+| `/deep-research --mode web --max-tools 10 --max-minutes 6 …` on PostgreSQL's `max_connections` | Conclusive verdict in 18 to 28 s |
+
+- The first attempt used the two plain requests without naming the skill. The agent did not load it on any host, so those runs tested nothing in this release; the skill's description, which decides that, is unchanged from 0.8.0.
+- In that first attempt the mission on `nimarchy` ended after 12 s with no verdict and no reported error. Its session was already deleted, so the cause is unknown. The same mission then reached a conclusive verdict in the repeated smoke and in 12 of 12 further runs on `nimarchy` and 12 of 12 on `nima-mbp`. The mission code is identical in 0.8.0 and 0.8.1.
+
+Existing OMP sessions were not terminated and must be restarted to load 0.8.1.
 
 ## 0.8.0: research without a mission and read-only missions (2026-12-25)
 
