@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Comparisons and recommendations:** the skill description now explicitly covers requests to help choose between options, including comparisons based entirely on local files, without asking for research by name.
+
 ## 0.8.1 — 2026-12-26
 
 - **Changing part of an answer keeps the rest:** asked to change an earlier answer, the skill now tells the agent to change only what the request affects and to copy every other sentence and citation word for word.

@@ -1,6 +1,6 @@
 ---
 name: deep-research
-description: Research a question and answer it from sources you actually opened. Use for requests to research, investigate, look into or compare something (리서치, 조사해줘, 알아봐줘, 비교해줘), for everyday topics as much as technical ones: products and options, "how should we improve X", market, travel, health, policy, a codebase or a data set. Starts at once: no command, no mission, nothing to approve. Not for a single lookup or a coding task. `/deep-research` is the separate, optional audited mission mode.
+description: Use whenever the user asks to compare options, recommend one or help them choose (비교해서 추천해줘, 비교해줘, 뭐가 더 나아?, 어떤 걸 고를까?, 장단점 알려줘), even without saying “research” and even when all the evidence is in local files. Also use for research or investigation (리서치, 조사해줘, 알아봐줘), from everyday choices to technical questions, codebases and data sets. Answer from sources you open. Not for a single lookup or implementation. Start immediately; only `/deep-research` opens an audited mission.
 ---
 
 # Deep Research
