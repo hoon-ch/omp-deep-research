@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.1 — 2026-12-26
 
 - **Changing part of an answer keeps the rest:** asked to change an earlier answer, the skill now tells the agent to change only what the request affects and to copy every other sentence and citation word for word.
 - **Your guess is a hypothesis:** when the request suggests an answer or a cause, the agent looks for evidence against it and for what else would explain the facts before it concludes.
