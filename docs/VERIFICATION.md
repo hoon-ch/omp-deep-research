@@ -1,11 +1,25 @@
 # Verification record
 
-**Date:** 2026-12-26 · **Package:** `omp-deep-research@0.8.1`
+**Date:** 2026-12-26 · **Package:** `omp-deep-research@0.8.2`
 
 This is a record of verification, not a production-readiness claim.
-Published [v0.8.1](https://github.com/hoon-ch/omp-deep-research/releases/tag/v0.8.1) at commit `8950440`. GitHub Actions passed for [the release tag](https://github.com/hoon-ch/omp-deep-research/actions/runs/51885246829) and [main](https://github.com/hoon-ch/omp-deep-research/actions/runs/51885243904). Release checkout `npm run verify` passed (119 tests); `npm pack --dry-run` completed as `omp-deep-research-0.8.1.tgz` (22 files).
+Published [v0.8.2](https://github.com/hoon-ch/omp-deep-research/releases/tag/v0.8.2) at commit `d0e5059`. GitHub Actions passed for [the release tag](https://github.com/hoon-ch/omp-deep-research/actions/runs/51929025993) and [main](https://github.com/hoon-ch/omp-deep-research/actions/runs/51929026058). `npm run verify` passed (119 tests). `npm pack --dry-run` listed 22 files, including the updated skill.
+
+## 0.8.2: comparison and recommendation requests (2026-12-26)
+
+`nima-studio` loaded the linked checkout. `nima-mbp` and `nimarchy` installed `github:hoon-ch/omp-deep-research#v0.8.2`. All three reported 0.8.2 enabled in OMP 19.8.14 and had the same `SKILL.md` checksum.
+
+Each request ran once per host in a fresh Claude Opus 5.6 session with automatic plugin discovery, local quotes from four fictional vendors and a requirements file. No prompt named the skill. The tool log showed whether the agent read `skill://deep-research`.
+
+| Request | Skill read | Answer on all three hosts |
+|---|---|---|
+| Compare the four vendors and recommend one (“비교해서 추천해줘”) | 3 of 3 | 가람, the only vendor meeting all three requirements |
+| Choose between 가람 and 나래 (“뭐가 더 나아?”) | 3 of 3 | 가람 |
+| Look up only 가람's monthly price | 0 of 3 | 1,300,000 won |
 
 ## 0.8.1: four skill rules and Markdown addresses in the citation check (2026-12-26)
+
+Published [v0.8.1](https://github.com/hoon-ch/omp-deep-research/releases/tag/v0.8.1) at commit `8950440`. GitHub Actions passed for [the release tag](https://github.com/hoon-ch/omp-deep-research/actions/runs/51885246829) and [main](https://github.com/hoon-ch/omp-deep-research/actions/runs/51885243904). Release checkout `npm run verify` passed (119 tests); `npm pack --dry-run` completed as `omp-deep-research-0.8.1.tgz` (22 files).
 
 - `npm run check` and `npm test`: TypeScript check and **119 tests passed** on Linux with Node.js 24.24.0. The new test covers a page fetched at `/guide.md` and cited at `/guide` and the reverse, a query after the suffix, a Korean particle glued to the link, and the addresses that must still be reported: `.html`, `.mdx`, another query, a path below the `.md` file, and `example.org` against the host `example.org.md`.
 - Live check of the false alarm, Claude Opus 5.6 (high), OMP 19.8.14, three runs each: asked to read a documentation page at its `.md` address and link the ordinary one, 0.8.0 raised the citation check in all three runs and this version in none.
