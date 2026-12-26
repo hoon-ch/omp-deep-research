@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.2 — 2026-12-26
 
 - **Comparisons and recommendations:** the skill description now explicitly covers requests to help choose between options, including comparisons based entirely on local files, without asking for research by name.
 
